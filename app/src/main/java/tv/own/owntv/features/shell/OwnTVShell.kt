@@ -216,12 +216,6 @@ fun OwnTVShell(
         runCatching { sidebarFocus.requestFocus() }
         Unit
     }
-    val dockPlayer = {
-        playerMode = PlayerMode.MINI
-        restoreFocus = true
-        runCatching { sidebarFocus.requestFocus() }
-        Unit
-    }
 
     LaunchedEffect(Unit) { tv.own.owntv.Perf.stamp("shell-composed"); runCatching { sidebarFocus.requestFocus() } }
 
@@ -530,10 +524,10 @@ fun OwnTVShell(
                 }
                 // Live rewind controls apply to a Live-TV channel (live OR its timeshift archive).
                 val isLiveChannel = zapSource == MainSection.LIVE_TV
+                val epg by liveVm.nowNext.collectAsStateWithLifecycle()
                 PlayerHud(
                     player = if (liveOnExo) liveVm.previewEngine else mpvEngine, // HUD drives the active engine
                     onBack = exitPlayer,
-                    onPip = dockPlayer, // PiP/dock works for live on either engine now
                     // The channel-list overlay draws ABOVE the HUD; while it's open the HUD goes inert so
                     // its hide/error focus grabs can't yank D-pad focus off the overlay.
                     inert = showChannelList,
@@ -553,13 +547,7 @@ fun OwnTVShell(
                     // engine handling above): flip the current item between mpv and ExoPlayer.
                     vodOnExo = if (!isLiveStream && !isLiveChannel) vodExoActive else null,
                     onToggleVodEngine = if (!isLiveStream && !isLiveChannel) player::toggleVodEngine else null,
-                    // Guide card for the playing channel (nowNext follows previewChannel = what's playing).
-                    liveEpgCard = if (isLiveChannel) {
-                        {
-                            val epg by liveVm.nowNext.collectAsStateWithLifecycle()
-                            tv.own.owntv.features.shell.components.LiveEpgCard(epg = epg)
-                        }
-                    } else null,
+                    epg = epg,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (showChannelList && isLiveChannel && zapChannels.size > 1) {

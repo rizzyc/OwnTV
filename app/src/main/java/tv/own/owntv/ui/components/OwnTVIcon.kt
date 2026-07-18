@@ -20,7 +20,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
  */
 enum class OwnTVIcon {
     LIVE_TV, MOVIES, SERIES, DOWNLOADS, MENU, STAR, PLAY, SEARCH, HOME, HISTORY,
-    PERSON, ADD, SETTINGS, PALETTE, THEME, ZOOM, PLAYLIST, EPG, VIDEO, SHARE, CHEVRON, FAVORITE,
+    PERSON, ADD, SETTINGS, PALETTE, THEME, ZOOM, PLAYLIST, EPG, VIDEO, INFO, SHARE, CHEVRON, FAVORITE,
     PAUSE, REWIND, FORWARD, AUDIO, SUBTITLE, SKIP_NEXT, SKIP_PREVIOUS,
     BACK, VOLUME_HIGH, VOLUME_LOW, VOLUME_MUTE, ASPECT, FULLSCREEN, FULLSCREEN_EXIT, PIP, CLOSE,
     SORT, SWAP,
@@ -192,6 +192,11 @@ fun OwnTVIcon(
                     close()
                 }
                 drawPath(tri, tint, style = Fill)
+            }
+            OwnTVIcon.INFO -> {
+                drawCircleStroke(p(12f, 12f), 9f * s, tint, stroke)
+                drawLineStroke(p(12f, 11f), p(12f, 17f), tint, stroke)
+                drawCircle(tint, 1.5f * s, p(12f, 7.5f), style = Fill)
             }
             OwnTVIcon.SHARE -> {
                 drawCircleStroke(p(6f, 12f), 2.4f * s, tint, stroke)
