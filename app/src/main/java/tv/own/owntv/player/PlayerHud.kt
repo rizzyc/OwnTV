@@ -50,11 +50,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import tv.own.owntv.features.live.EpgNowNext
 import tv.own.owntv.ui.components.FocusableSurface
 import tv.own.owntv.ui.components.OwnTVButton
 import tv.own.owntv.ui.components.OwnTVIcon
@@ -65,13 +69,12 @@ import tv.own.owntv.ui.theme.OwnTVTheme
 private val SPEEDS = listOf(0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 private val TEAL = Color(0xFF52DBC8)
 
-private enum class HudDialog { NONE, AUDIO, SUBS, SPEED, ZOOM, VOLUME, SUB_TIMING }
+private enum class HudDialog { NONE, AUDIO, SUBS, SPEED, EPG_DETAILS, SUB_TIMING }
 
 @Composable
 fun PlayerHud(
     player: PlaybackEngine,
     onBack: () -> Unit,
-    onPip: (() -> Unit)? = null,
     // True while the shell draws an overlay ABOVE the HUD (e.g. the channel-list overlay). The HUD goes
     // inert: its auto-hide timer pauses and — crucially — it makes no focus requests, so it can't yank
     // D-pad focus off the overlay. The existing dialog guard below covers only the HUD's OWN dialogs;
@@ -103,9 +106,8 @@ fun PlayerHud(
     // Movie/episode only: pick a local subtitle file (plan §7) — no account needed, same gating.
     onSelectLocalSubtitle: (() -> Unit)? = null,
     // Live guide card (Before / Now playing / Next for the playing channel) — supplied by the shell
-    // (the EPG data lives in LiveViewModel, not the player). Rendered on the right edge whenever the
-    // controls are visible, like the top-bar channel card; informational only, never focusable.
-    liveEpgCard: (@Composable () -> Unit)? = null,
+    // (the EPG data lives in LiveViewModel, not the player).
+    epg: EpgNowNext? = null,
     modifier: Modifier = Modifier,
 ) {
     val isPlaying by player.isPlaying.collectAsStateWithLifecycle()
@@ -115,14 +117,12 @@ fun PlayerHud(
     val error by player.error.collectAsStateWithLifecycle()
     val errorInfo by player.errorInfo.collectAsStateWithLifecycle()
     val nav by player.nav.collectAsStateWithLifecycle()
-    val volume by player.volume.collectAsStateWithLifecycle()
     val videoRes by player.videoRes.collectAsStateWithLifecycle()
     val streamChips by player.streamChips.collectAsStateWithLifecycle()
     val engineChip by player.engineChip.collectAsStateWithLifecycle()
     val audioCount by player.audioCount.collectAsStateWithLifecycle()
     val audioDelayMs by player.audioDelayMs.collectAsStateWithLifecycle()
     val subCount by player.subCount.collectAsStateWithLifecycle()
-    val zoomMode by player.zoomMode.collectAsStateWithLifecycle()
     val speed by player.speed.collectAsStateWithLifecycle()
     val isLive = player.isLiveContent
 
@@ -231,33 +231,28 @@ fun PlayerHud(
         }
 
         if (controlsVisible) {
-            // Scrim gradients top + bottom for legibility.
+            // Scrim gradient top for legibility.
             Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(200.dp)
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent))))
-            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(240.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
 
             // The active engine (MPV/EXO) leads the mini chips so users can always tell which player is on.
             TopBar(player, isLive, listOfNotNull(engineChip) + streamChips.ifEmpty { listOfNotNull(videoRes) }, duration, onBack, modifier = Modifier.align(Alignment.TopStart))
-            if (isLive) ChannelCard(player, modifier = Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 92.dp))
 
             // Hide the transport (play/seek/prev/next) and bottom bar while an error is up — the error
             // overlay owns the screen with its own Retry, so the play/rewind/forward must not show behind it.
             if (error == null) {
-                if (liveEpgCard != null) {
-                    Box(Modifier.align(Alignment.CenterEnd).padding(end = 28.dp)) { liveEpgCard() }
-                }
                 CenterControls(player, nav, isPlaying, isLive, onRewindLive, onForwardLive, onGoToLive, timeshiftOffsetSec, playFocus, modifier = Modifier.align(Alignment.Center))
 
                 BottomBar(
                     player = player, isLive = isLive, position = position, duration = duration,
-                    volume = volume, audioCount = audioCount, subCount = subCount, zoomMode = zoomMode,
+                    audioCount = audioCount, subCount = subCount,
                     speedLabel = formatSpeed(speed),
                     onScrubLive = onScrubLive, timeshiftOffsetSec = timeshiftOffsetSec,
                     compatMode = compatMode, onToggleCompatMode = toggleCompat,
                     vodOnExo = vodOnExo, onToggleVodEngine = toggleVod,
-                    onInfo = { showInfo = !showInfo }, infoOn = showInfo,
-                    onOpenDialog = { dialog = it }, onPip = onPip, onBack = onBack,
+                    onInfo = { dialog = HudDialog.EPG_DETAILS }, infoOn = false,
+                    onOpenDialog = { dialog = it },
+                    epg = epg,
                     modifier = Modifier.align(Alignment.BottomStart),
                 )
             }
@@ -359,9 +354,8 @@ fun PlayerHud(
         }
         HudDialog.SUB_TIMING -> SubtitleTimingDialog(player, onDismiss = { dialog = HudDialog.NONE })
         HudDialog.SPEED -> SpeedDialog(current = speed, onSelect = { player.setSpeed(it); dialog = HudDialog.NONE }, onDismiss = { dialog = HudDialog.NONE })
-        HudDialog.ZOOM -> ZoomDialog(current = zoomMode, onSelect = { player.setZoomMode(it); dialog = HudDialog.NONE }, onDismiss = { dialog = HudDialog.NONE })
-        HudDialog.VOLUME -> VolumeDialog(player, onDismiss = { dialog = HudDialog.NONE })
-        HudDialog.NONE -> Unit
+        HudDialog.EPG_DETAILS -> DetailedInfoDialog(player, epg, onDismiss = { dialog = HudDialog.NONE })
+        else -> Unit
     }
 }
 
@@ -483,66 +477,92 @@ private fun mmss(sec: Int): String = "${sec / 60}:${(sec % 60).toString().padSta
 @Composable
 private fun BottomBar(
     player: PlaybackEngine, isLive: Boolean, position: Long, duration: Long,
-    volume: Int, audioCount: Int, subCount: Int, zoomMode: ZoomMode, speedLabel: String,
+    audioCount: Int, subCount: Int, speedLabel: String,
     onScrubLive: ((Int) -> Unit)?, timeshiftOffsetSec: Int?,
     compatMode: Boolean?, onToggleCompatMode: (() -> Unit)?,
     vodOnExo: Boolean?, onToggleVodEngine: (() -> Unit)?,
     onInfo: (() -> Unit)? = null, infoOn: Boolean = false,
-    onOpenDialog: (HudDialog) -> Unit, onPip: (() -> Unit)?, onBack: () -> Unit, modifier: Modifier = Modifier,
+    onOpenDialog: (HudDialog) -> Unit,
+    epg: EpgNowNext?,
+    modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp)) {
+    val meta by player.currentMeta.collectAsStateWithLifecycle()
+    // Solid tinted background panel for high contrast
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.75f))
+            .padding(horizontal = 28.dp, vertical = 16.dp)
+    ) {
         when {
-            // Catch-up live channel → a scrubbable live timeline (last LIVE_WINDOW up to the live edge).
             onScrubLive != null -> {
                 LiveTimelineBar(offsetSec = timeshiftOffsetSec ?: 0, onScrub = onScrubLive)
                 Spacer(Modifier.height(10.dp))
             }
             !isLive && duration > 0 -> {
                 SeekBar(positionMs = position, durationMs = duration, onSeek = { player.seekBy(it) })
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    Text(formatTime(position), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.7f))
-                    Spacer(Modifier.weight(1f))
-                    Text(formatTime(duration), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.7f))
-                }
                 Spacer(Modifier.height(10.dp))
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().focusGroup()) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CtrlButton(volumeIcon(volume)) { onOpenDialog(HudDialog.VOLUME) }
-                SpeedButton(label = speedLabel, active = speedLabel != "1.0x") { onOpenDialog(HudDialog.SPEED) }
-                CtrlButton(OwnTVIcon.SUBTITLE, badge = subCount.takeIf { it > 0 }) { onOpenDialog(HudDialog.SUBS) }
-                CtrlButton(OwnTVIcon.AUDIO, badge = audioCount.takeIf { it > 1 }) { onOpenDialog(HudDialog.AUDIO) }
-                // Stream technical info (codec/res/HDR/bitrate/decoder/audio/buffer) — toggles the overlay.
-                if (onInfo != null) CtrlButton(OwnTVIcon.VIDEO, active = infoOn) { onInfo() }
+
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            // LEFT: Logo + Current Show
+            Row(modifier = Modifier.weight(1.8f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color.Transparent), contentAlignment = Alignment.Center) {
+                    val logo = meta.logoUrl
+                    if (!logo.isNullOrBlank()) AsyncImage(model = logo, contentDescription = null, modifier = Modifier.fillMaxSize())
+                    else Text((meta.title ?: "?").take(3).uppercase(), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f), fontWeight = FontWeight.Bold)
+                }
+                Column {
+                    val formatTime = tv.own.owntv.ui.format.rememberSystemTimeFormatter()
+                    epg?.now?.let { now ->
+                        Text(now.title, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${formatTime(now.startMs)} – ${formatTime(now.stopMs)}", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+                    } ?: run {
+                        Text(meta.title ?: "", style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!isLive && duration > 0) {
+                            Text("${formatTime(position)} / ${formatTime(duration)}", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+                        }
+                    }
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                // Live "compatibility mode" (Live TV + channels opened from the Guide): pin this channel
-                // to mpv. The pill shows the active engine and flips on click (teal while pinned to mpv).
-                if (onToggleCompatMode != null) {
-                    EngineToggle(label = if (compatMode == true) "MPV" else "EXO", active = compatMode == true) { onToggleCompatMode() }
+
+            // RIGHT: Icons Group + Next Show
+            Row(modifier = Modifier.weight(2.2f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+                // Icons Group (Controls + Toggle)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
+                    // Controls
+                    SpeedButton(label = speedLabel, active = speedLabel != "1.0x") { onOpenDialog(HudDialog.SPEED) }
+                    CtrlButton(OwnTVIcon.SUBTITLE, badge = subCount.takeIf { it > 0 }) { onOpenDialog(HudDialog.SUBS) }
+                    CtrlButton(OwnTVIcon.AUDIO, badge = audioCount.takeIf { it > 1 }) { onOpenDialog(HudDialog.AUDIO) }
+                    if (onInfo != null) CtrlButton(OwnTVIcon.INFO, active = infoOn) { onInfo() }
+                    
+                    Spacer(Modifier.width(8.dp))
+
+                    // Toggle
+                    if (onToggleCompatMode != null) {
+                        EngineToggle(label = if (compatMode == true) "MPV" else "EXO", active = compatMode == true) { onToggleCompatMode() }
+                    }
+                    if (onToggleVodEngine != null) {
+                        EngineToggle(label = if (vodOnExo == true) "EXO" else "MPV", active = vodOnExo == true) { onToggleVodEngine() }
+                    }
                 }
-                // VOD engine toggle (Movies/Series): flip THIS movie/episode between mpv and ExoPlayer.
-                // The pill shows the active engine (teal while ExoPlayer owns playback).
-                if (onToggleVodEngine != null) {
-                    EngineToggle(label = if (vodOnExo == true) "EXO" else "MPV", active = vodOnExo == true) { onToggleVodEngine() }
+
+                Spacer(Modifier.width(24.dp))
+
+                // Next Show
+                epg?.next?.let { next ->
+                    val formatTime = tv.own.owntv.ui.format.rememberSystemTimeFormatter()
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(next.title, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(formatTime(next.startMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.5f))
+                    }
                 }
-                // Aspect/zoom works in every mode now — direct mode resizes the surface view itself
-                // (see MpvVideoSurface), GL mode scales internally.
-                CtrlButton(OwnTVIcon.ASPECT, active = zoomMode != ZoomMode.FIT) { onOpenDialog(HudDialog.ZOOM) }
-                if (onPip != null) CtrlButton(OwnTVIcon.PIP) { onPip() }
-                CtrlButton(OwnTVIcon.FULLSCREEN_EXIT) { onBack() }
             }
         }
     }
 }
 
-private fun volumeIcon(volume: Int): OwnTVIcon = when {
-    volume == 0 -> OwnTVIcon.VOLUME_MUTE
-    volume < 50 -> OwnTVIcon.VOLUME_LOW
-    else -> OwnTVIcon.VOLUME_HIGH
-}
 
 // ---------------- Buttons ----------------
 
@@ -924,51 +944,6 @@ private fun SpeedDialog(current: Double, onSelect: (Double) -> Unit, onDismiss: 
     }
 }
 
-@Composable
-private fun ZoomDialog(current: ZoomMode, onSelect: (ZoomMode) -> Unit, onDismiss: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { requestFocusRetrying(focus) }
-    BackHandler { onDismiss() }
-    // Land focus on the current mode (not always the first row) so re-opening starts on your selection.
-    val selectedIndex = ZoomMode.entries.indexOf(current).coerceAtLeast(0)
-    DialogScaffold(title = "Player Zoom", onDismiss = onDismiss) {
-        items(ZoomMode.entries.size) { index ->
-            val mode = ZoomMode.entries[index]
-            OptionRow(label = mode.label, selected = mode == current, modifier = if (index == selectedIndex) Modifier.focusRequester(focus) else Modifier, onClick = { onSelect(mode) })
-        }
-    }
-}
-
-@Composable
-private fun VolumeDialog(player: PlaybackEngine, onDismiss: () -> Unit) {
-    val colors = OwnTVTheme.colors
-    val volume by player.volume.collectAsStateWithLifecycle()
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { requestFocusRetrying(focus) }
-    // Real dialog window for the same focus isolation as DialogScaffold (see there).
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-            Column(Modifier.dialogPanel(padding = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Volume", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
-                Spacer(Modifier.height(20.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    StepButton("–", enabled = volume > 0, modifier = Modifier.focusRequester(focus)) { player.adjustVolume(-5) }
-                    Text("$volume%", style = MaterialTheme.typography.headlineLarge, color = TEAL, modifier = Modifier.width(120.dp), textAlign = TextAlign.Center)
-                    StepButton("+", enabled = volume < 150) { player.adjustVolume(5) }
-                }
-                Spacer(Modifier.height(22.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OwnTVButton(if (volume == 0) "Unmute" else "Mute", onClick = { player.toggleMute() }, style = tv.own.owntv.ui.components.OwnTVButtonStyle.SECONDARY)
-                    Spacer(Modifier.weight(1f))
-                    OwnTVButton("Done", onClick = onDismiss)
-                }
-            }
-        }
-    }
-}
 
 /**
  * Subtitle-timing panel (subtitle plan §8.2/§8.3): 100 ms and 500 ms steps + Reset, applied live while
@@ -1069,6 +1044,108 @@ private fun OptionRow(label: String, selected: Boolean, modifier: Modifier = Mod
             if (selected) {
                 Spacer(Modifier.weight(1f))
                 OwnTVIcon(OwnTVIcon.STAR, tint = colors.onPrimaryContainer, filled = true, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun DetailedInfoDialog(
+    player: PlaybackEngine,
+    epg: EpgNowNext?,
+    onDismiss: () -> Unit
+) {
+    val colors = OwnTVTheme.colors
+    var rows by remember { mutableStateOf(player.streamInfo()) }
+    LaunchedEffect(player) {
+        while (true) {
+            rows = player.streamInfo()
+            delay(1_000)
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.75f))
+                .onKeyEvent { onDismiss(); true }
+                .focusable()
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 400.dp, max = 600.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.surfaceContainerHigh)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Show info
+                Text(
+                    text = epg?.now?.title ?: "No info available",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                epg?.now?.description?.let { desc ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = desc,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 10,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(Modifier.height(20.dp))
+                // 80% Divider
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.8f)
+                        .height(1.dp)
+                        .background(colors.outline.copy(alpha = 0.3f))
+                )
+                Spacer(Modifier.height(20.dp))
+
+                // Technical Stats (Small Monospace)
+                rows.forEach { (label, value) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            label.uppercase(),
+                            style = androidx.compose.ui.text.TextStyle(
+                                fontSize = 10.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.6f)
+                            )
+                        )
+                        Text(
+                            value,
+                            style = androidx.compose.ui.text.TextStyle(
+                                fontSize = 10.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                color = Color.White
+                            )
+                        )
+                    }
+                }
+                
+                Spacer(Modifier.height(24.dp))
+                Text(
+                    "Press any button to close",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary.copy(alpha = 0.7f)
+                )
             }
         }
     }
