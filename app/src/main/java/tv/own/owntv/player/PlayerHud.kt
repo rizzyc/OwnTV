@@ -105,6 +105,10 @@ fun PlayerHud(
     onSearchSubtitles: (() -> Unit)? = null,
     // Movie/episode only: pick a local subtitle file (plan §7) — no account needed, same gating.
     onSelectLocalSubtitle: (() -> Unit)? = null,
+    // Live: open the recent channels overlay (Right while the controls are hidden). Null = not a live channel.
+    onOpenRecentChannels: (() -> Unit)? = null,
+    // Live: jump back to the previously watched channel (long-press Right while controls hidden).
+    onZapToPrevious: (() -> Unit)? = null,
     // Live guide card (Before / Now playing / Next for the playing channel) — supplied by the shell
     // (the EPG data lives in LiveViewModel, not the player).
     epg: EpgNowNext? = null,
@@ -148,6 +152,10 @@ fun PlayerHud(
     var showInfo by remember { mutableStateOf(false) } // stream technical-info overlay
     var wakeTick by remember { mutableIntStateOf(0) }
     val forceShow = error != null || dialog != HudDialog.NONE
+    
+    // Key-down timestamp for long-press detection on the Right arrow (Recall/Zap).
+    var rightDownAt by remember { mutableStateOf(0L) }
+
     // First Back hides the controls (instead of leaving the channel); with the controls already hidden
     // this handler is disabled, so Back falls through to the shell, which exits the player. Also disabled
     // while an error/dialog is up (a dialog handles its own Back; an error should exit).
@@ -196,7 +204,29 @@ fun PlayerHud(
 
     Box(
         modifier = modifier.fillMaxSize().onPreviewKeyEvent { e ->
-            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            // --- DirectionRight (Recent Channels / Zap) ---
+            // Intercepted early so KeyUp reaches the long-press logic.
+            if (onOpenRecentChannels != null && !controlsVisible && e.key == Key.DirectionRight) {
+                if (e.type == KeyEventType.KeyDown) {
+                    if (rightDownAt == 0L) rightDownAt = android.os.SystemClock.elapsedRealtime()
+                } else if (e.type == KeyEventType.KeyUp) {
+                    val duration = android.os.SystemClock.elapsedRealtime() - rightDownAt
+                    rightDownAt = 0L
+                    if (duration >= 500 && onZapToPrevious != null) {
+                        onZapToPrevious()
+                    } else {
+                        onOpenRecentChannels()
+                    }
+                }
+                return@onPreviewKeyEvent true
+            }
+
+            if (e.type != KeyEventType.KeyDown) {
+                // Ensure state is cleared if Right was released but not consumed above
+                if (e.type == KeyEventType.KeyUp && e.key == Key.DirectionRight) rightDownAt = 0L
+                return@onPreviewKeyEvent false
+            }
+
             when {
                 // Channel surfing: dedicated CH+/CH- and media prev/next keys always zap. D-pad Up/Down
                 // zap ONLY while the HUD is hidden (when it's visible, Up/Down navigate the controls) —

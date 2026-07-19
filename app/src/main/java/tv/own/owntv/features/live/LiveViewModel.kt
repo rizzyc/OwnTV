@@ -1055,6 +1055,20 @@ class LiveViewModel(
         }
     }
 
+    fun clearRecentChannels() {
+        viewModelScope.launch {
+            val pid = currentProfileId() ?: return@launch
+            historyDao.clearType(pid, MediaType.LIVE)
+        }
+    }
+
+    /** Zap (recall) to the channel watched just before the current one. */
+    fun zapToPreviousChannel() {
+        val currentId = _previewChannel.value?.id ?: return
+        val previous = recentlyWatched.value.firstOrNull { it.id != currentId } ?: return
+        ensurePlaying(previous)
+    }
+
     private fun countFlow(key: LiveKey, c: Ctx, hiddenCats: Set<Long>): Flow<Int> {
         val ids = c.sourceIds.ifEmpty { listOf(-1L) }
         return when (key) {

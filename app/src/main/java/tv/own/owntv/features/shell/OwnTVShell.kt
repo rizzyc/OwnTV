@@ -116,6 +116,7 @@ fun OwnTVShell(
     var showExit by remember { mutableStateOf(false) }
     var showAvatarPicker by remember { mutableStateOf(false) }
     var showPlaylistPicker by remember { mutableStateOf(false) }
+    var showRecentChannels by remember { mutableStateOf(false) }
     var playerMode by remember { mutableStateOf(PlayerMode.NONE) }
     // Deep-link: the Guide's "Add EPG" button switches to Settings and opens EPG Sources → add.
     var openEpgAdd by remember { mutableStateOf(false) }
@@ -220,6 +221,7 @@ fun OwnTVShell(
     val exitPlayer = {
         playerMode = PlayerMode.NONE
         showChannelList = false
+        showRecentChannels = false
         liveVm.onFullscreenExited() // no longer full-screen on ExoPlayer → let the preview re-take the engine
         player.stop()
         subtitleController.clear() // leaving the player drops the OpenSubtitles item context
@@ -288,6 +290,7 @@ fun OwnTVShell(
             playerMode == PlayerMode.FULLSCREEN -> exitPlayer()
             showAvatarPicker -> showAvatarPicker = false
             showPlaylistPicker -> showPlaylistPicker = false
+            showRecentChannels -> showRecentChannels = false
             showExit -> showExit = false
             focusedLayer == ShellLayer.SIDEBAR -> showExit = true
             else -> runCatching { sidebarFocus.requestFocus() }
@@ -537,15 +540,21 @@ fun OwnTVShell(
                 // Live rewind controls apply to a Live-TV channel (live OR its timeshift archive).
                 val isLiveChannel = zapSource == MainSection.LIVE_TV
                 val epg by liveVm.nowNext.collectAsStateWithLifecycle()
+                val rawRecent by liveVm.recentlyWatched.collectAsStateWithLifecycle()
+                val recentChannels = remember(rawRecent, previewChannel) {
+                    rawRecent.filter { it.id != previewChannel?.id }.take(15)
+                }
                 PlayerHud(
                     player = if (liveOnExo) liveVm.previewEngine else mpvEngine, // HUD drives the active engine
                     onBack = exitPlayer,
                     // The channel-list overlay draws ABOVE the HUD; while it's open the HUD goes inert so
                     // its hide/error focus grabs can't yank D-pad focus off the overlay.
-                    inert = showChannelList || showSubtitleSearch || showLocalSubPicker,
+                    inert = showChannelList || showRecentChannels || showSubtitleSearch || showLocalSubPicker,
                     onChannelUp = zap?.let { z -> { z(-1) } },
                     onChannelDown = zap?.let { z -> { z(1) } },
                     onOpenChannelList = if (isLiveChannel && liveCanZap) { { showChannelList = true } } else null,
+                    onOpenRecentChannels = if (isLiveChannel) { { showRecentChannels = true } } else null,
+                    onZapToPrevious = if (isLiveChannel) liveVm::zapToPreviousChannel else null,
                     onRewindLive = if (isLiveChannel && canRewindLive) liveVm::rewindLive else null,
                     onForwardLive = if (isLiveChannel) liveVm::forwardLive else null,
                     onGoToLive = if (isLiveChannel) liveVm::goToLive else null,
@@ -610,6 +619,15 @@ fun OwnTVShell(
                         onSelect = { liveVm.ensurePlaying(it); showChannelList = false },
                         onDismiss = { showChannelList = false },
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (showRecentChannels && isLiveChannel) {
+                    tv.own.owntv.features.shell.components.RecentChannelsOverlay(
+                        channels = recentChannels,
+                        onSelect = { liveVm.ensurePlaying(it); showRecentChannels = false },
+                        onClearAll = { liveVm.clearRecentChannels() },
+                        onDismiss = { showRecentChannels = false },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             } else {

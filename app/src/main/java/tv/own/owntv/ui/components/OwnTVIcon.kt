@@ -23,7 +23,7 @@ enum class OwnTVIcon {
     PERSON, ADD, SETTINGS, PALETTE, THEME, ZOOM, PLAYLIST, EPG, VIDEO, INFO, SHARE, CHEVRON, FAVORITE,
     PAUSE, REWIND, FORWARD, AUDIO, SUBTITLE, SKIP_NEXT, SKIP_PREVIOUS,
     BACK, VOLUME_HIGH, VOLUME_LOW, VOLUME_MUTE, ASPECT, FULLSCREEN, FULLSCREEN_EXIT, PIP, CLOSE,
-    SORT, SWAP,
+    SORT, SWAP, DELETE,
 }
 
 @Composable
@@ -296,6 +296,13 @@ fun OwnTVIcon(
                 drawLineStroke(p(6f, 15f), p(20f, 15f), tint, stroke)
                 drawLineStroke(p(6f, 15f), p(9f, 12.5f), tint, stroke)
                 drawLineStroke(p(6f, 15f), p(9f, 17.5f), tint, stroke)
+            }
+            OwnTVIcon.DELETE -> {
+                drawLineStroke(p(4f, 7f), p(20f, 7f), tint, stroke) // lid
+                drawLineStroke(p(9f, 7f), p(9f, 4f), tint, stroke); drawLineStroke(p(15f, 7f), p(15f, 4f), tint, stroke); drawLineStroke(p(9f, 4f), p(15f, 4f), tint, stroke) // handle
+                drawRoundRectStroke(p(6f, 7f), p(18f, 21f), 1.5f * s, tint, stroke) // bin
+                drawLineStroke(p(10f, 11f), p(10f, 17f), tint, stroke) // stripe 1
+                drawLineStroke(p(14f, 11f), p(14f, 17f), tint, stroke) // stripe 2
             }
         }
     }
