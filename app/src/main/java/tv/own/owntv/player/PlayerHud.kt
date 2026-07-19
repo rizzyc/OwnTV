@@ -528,8 +528,8 @@ private fun BottomBar(
 
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             // LEFT: Logo + Current Show
-            Row(modifier = Modifier.weight(1.8f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.20f)), contentAlignment = Alignment.Center) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Start) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.40f)), contentAlignment = Alignment.Center) {
                     val logo = meta.logoUrl
                     if (!logo.isNullOrBlank()) AsyncImage(model = logo, contentDescription = null, modifier = Modifier.fillMaxSize())
                     else Text((meta.title ?: "?").take(3).uppercase(), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f), fontWeight = FontWeight.Bold)
@@ -548,17 +548,19 @@ private fun BottomBar(
                 }
             }
 
-            // RIGHT: Next Show + Controls + Toggle
-            Row(modifier = Modifier.weight(2.2f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                // Next Show (Middle)
+            // CENTER: Next Show
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 epg?.next?.let { next ->
                     val formatTime = tv.own.owntv.ui.format.rememberSystemTimeFormatter()
-                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 24.dp)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(next.title, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(formatTime(next.startMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.5f))
                     }
                 }
+            }
 
+            // RIGHT: Controls + Toggle
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                 // Icons Group (Controls + Toggle)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
                     // Controls
