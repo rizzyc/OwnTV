@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -67,14 +68,16 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.theme.Dimens
+import tv.own.owntv.ui.theme.GlassSurface
+import tv.own.owntv.ui.theme.LocalGlass
 import tv.own.owntv.ui.theme.OwnTVTheme
 import tv.own.owntv.ui.theme.ThemeMode
 
 /** Which layer currently holds focus (drives Back navigation). */
 private enum class ShellLayer { SIDEBAR, RAIL, CONTENT }
 
-/** Player presentation: hidden, fullscreen, or docked mini-player over the browse UI. */
-private enum class PlayerMode { NONE, FULLSCREEN, MINI }
+/** Player presentation: hidden, fullscreen, docked mini-player, or audio-only now-playing bar. */
+private enum class PlayerMode { NONE, FULLSCREEN, MINI, AUDIO }
 
 /**
  * The MD3 shell: a fixed navigation panel (Layer 1) plus the active destination. Settings is a
@@ -123,6 +126,12 @@ fun OwnTVShell(
     // One-shot: set when leaving the player so the returning browse screen re-focuses the item you played.
     var restoreFocus by remember { mutableStateOf(false) }
     val player = koinInject<OwnTVPlayer>()
+    // Docked mini-player size (% of screen width) + position, configurable in Settings and from the
+    // mini-player's own controls. Read straight from settings so both entry points stay in sync.
+    val settingsRepo = koinInject<tv.own.owntv.features.settings.data.SettingsRepository>()
+    val miniSizePct by settingsRepo.miniPlayerSizePct.collectAsStateWithLifecycle(initialValue = tv.own.owntv.player.MiniPlayerSize.DEFAULT)
+    val miniPosName by settingsRepo.miniPlayerPosition.collectAsStateWithLifecycle(initialValue = tv.own.owntv.player.MiniPlayerPosition.DEFAULT.name)
+    val miniPos = tv.own.owntv.player.MiniPlayerPosition.fromName(miniPosName)
     val subtitleController = koinInject<tv.own.owntv.core.subtitles.SubtitleController>()
     val subtitleContext by subtitleController.current.collectAsStateWithLifecycle()
     var showSubtitleSearch by remember { mutableStateOf(false) }
@@ -152,6 +161,12 @@ fun OwnTVShell(
     var showChannelList by remember { mutableStateOf(false) }
     val zapChannels by liveVm.zapChannels.collectAsStateWithLifecycle()
     val previewChannel by liveVm.previewChannel.collectAsStateWithLifecycle()
+    // Favorite state for the player HUD's in-stream favorite toggle (live channel / movie / series).
+    val liveFavoriteIds by liveVm.favoriteIds.collectAsStateWithLifecycle()
+    val playingMovie by movieVm.playingMovie.collectAsStateWithLifecycle()
+    val movieFavoriteIds by movieVm.favoriteIds.collectAsStateWithLifecycle()
+    val playingSeries by seriesVm.playingSeries.collectAsStateWithLifecycle()
+    val seriesFavoriteIds by seriesVm.favoriteIds.collectAsStateWithLifecycle()
     // Current programme per channel for the in-player channel list overlay (small subtitle under each row).
     // Only resolved while the overlay is actually open. Keyed on the channel set so a zap-list change re-resolves.
     val overlayNowPlaying by produceState<Map<Long, String>>(emptyMap(), showChannelList, zapChannels) {
@@ -214,11 +229,21 @@ fun OwnTVShell(
         if (source != MainSection.MOVIES && source != MainSection.SERIES && source != MainSection.DOWNLOADS) {
             subtitleController.clear()
         }
+        // A new stream is opening — make sure any Audio Mode video-off state is cleared, else mpv keeps
+        // `vid=no` and the new item would play with no picture.
+        player.exitAudioOnly(); runCatching { liveVm.previewEngine.exitAudioOnly() }
         if (playerMode != PlayerMode.MINI) playerMode = PlayerMode.FULLSCREEN
     }
+    // Restore video output on both engines (no-op unless we were in Audio Mode). mpv `vid=auto` /
+    // ExoPlayer surface is re-attached by the surface remount right after.
+    val resumeVideo = {
+        player.exitAudioOnly()
+        runCatching { liveVm.previewEngine.exitAudioOnly() }
+    }
     // The mini-player's own expand button always maximizes.
-    val expandPlayer = { restoreFocus = false; playerMode = PlayerMode.FULLSCREEN }
+    val expandPlayer = { resumeVideo(); restoreFocus = false; playerMode = PlayerMode.FULLSCREEN }
     val exitPlayer = {
+        resumeVideo() // restore mpv `vid=auto` before stop so the next played item isn't left video-less
         playerMode = PlayerMode.NONE
         showChannelList = false
         showRecentChannels = false
@@ -226,6 +251,22 @@ fun OwnTVShell(
         player.stop()
         subtitleController.clear() // leaving the player drops the OpenSubtitles item context
         if (selectedSection != MainSection.LIVE_TV) liveVm.clearLiveOnExo()
+        restoreFocus = true
+        runCatching { sidebarFocus.requestFocus() }
+        Unit
+    }
+    val dockPlayer = {
+        resumeVideo()
+        playerMode = PlayerMode.MINI
+        restoreFocus = true
+        runCatching { sidebarFocus.requestFocus() }
+        Unit
+    }
+    // Switch the current stream to audio-only and surface the now-playing bar in the top bar. Stop the
+    // video decoder FIRST (plan §5 ordering rule), then drop the video surface by leaving FULLSCREEN/MINI.
+    val toAudioMode = {
+        (if (liveOnExo) liveVm.previewEngine else mpvEngine).enterAudioOnly()
+        playerMode = PlayerMode.AUDIO
         restoreFocus = true
         runCatching { sidebarFocus.requestFocus() }
         Unit
@@ -297,7 +338,13 @@ fun OwnTVShell(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(colors.background)) {
+    // Liquid Glass: when a background image is active, the shell's own base paints must be transparent
+    // so the full-bleed image (rendered in MainActivity behind this shell) shows through the gaps
+    // between/around panels. Solid otherwise — the usual near-black base.
+    val glass = LocalGlass.current
+    val shellBase = if (glass.isGlassy(GlassSurface.PANELS) || glass.isGlassy(GlassSurface.SIDEBAR)) Color.Transparent else colors.background
+
+    Box(modifier = modifier.fillMaxSize().background(shellBase)) {
       // Browse UI — hidden while the player is fullscreen (stays visible behind the docked mini-player).
       if (playerMode != PlayerMode.FULLSCREEN) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -322,7 +369,9 @@ fun OwnTVShell(
                     .fillMaxSize()
                     // Phase 6 — unified panel surface: panels and content area share #102520 so the
                     // rounded borders define regions on one continuous dark-green surface.
-                    .background(colors.background),
+                    // Liquid Glass: transparent here (shellBase) when a background image is active, so
+                    // the image shows through the gaps between the content panels.
+                    .background(shellBase),
             ) {
                 // Phase 5 — top bar above the content (active section + Search pill + clock + playlist).
                 // Shown on EVERY section now, including Settings ("top bar same for all").
@@ -367,6 +416,36 @@ fun OwnTVShell(
                             }
                         }
                     },
+                    // Audio Mode: the now-playing bar, left of the weather chip. Present only while
+                    // PlayerMode.AUDIO; focusable only while the nav panel holds focus (same rule as Search).
+                    audioBar = if (playerMode == PlayerMode.AUDIO) {
+                        {
+                            val isLiveStream = liveOnExo || player.isLiveContent
+                            val zapFn: ((Int) -> Unit)? = when {
+                                !isLiveStream -> null
+                                zapSource == MainSection.EPG && epgCanZap -> epgVm::zap
+                                zapSource == MainSection.LIVE_TV && liveCanZap -> liveVm::zap
+                                else -> null
+                            }
+                            val audioEngine = if (liveOnExo) liveVm.previewEngine else mpvEngine
+                            val vodNav by audioEngine.nav.collectAsStateWithLifecycle()
+                            tv.own.owntv.player.AudioNowPlayingBar(
+                                player = audioEngine,
+                                isLive = isLiveStream,
+                                canPrev = if (isLiveStream) zapFn != null else vodNav.hasPrev,
+                                canNext = if (isLiveStream) zapFn != null else vodNav.hasNext,
+                                onPrev = { if (isLiveStream) zapFn?.invoke(-1) else mpvEngine.previous() },
+                                onNext = { if (isLiveStream) zapFn?.invoke(1) else mpvEngine.next() },
+                                onExpand = expandPlayer,
+                                onClose = exitPlayer,
+                                // Always reachable while Audio Mode is active (from the Search/Continue
+                                // pills on the left or the playlist chip on the right) — not gated on the
+                                // nav panel like the other chips, because its own D-pad trap keeps focus
+                                // inside once entered and Back is the only way out.
+                                focusable = true,
+                            )
+                        }
+                    } else null,
                 )
                 Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(start = 0.dp, end = 6.dp, bottom = 6.dp)) {
                     when {
@@ -470,7 +549,6 @@ fun OwnTVShell(
                             ContentPane(
                                 sectionTitle = selectedSection.label,
                                 categoryName = categories.getOrNull(selectedRail)?.fullName ?: "All",
-                                categoryAbbr = categories.getOrNull(selectedRail)?.abbr ?: "ALL",
                                 countLabel = placeholderCount(selectedSection),
                                 emptyIcon = selectedSection.emptyIcon,
                                 emptyMessage = "Content for ${selectedSection.label} arrives in a later phase. Add an M3U or Xtream source to populate this list.",
@@ -504,14 +582,18 @@ fun OwnTVShell(
       }
 
       // Player surface — hoisted so it persists across fullscreen <-> mini (same call site = the
-      // SurfaceView isn't recreated when docking/expanding, so playback never blips).
-      if (playerMode != PlayerMode.NONE) {
+      // SurfaceView isn't recreated when docking/expanding, so playback never blips). NOT composed in
+      // AUDIO mode: there's no video surface — audio plays and the top-bar now-playing bar drives it.
+      if (playerMode == PlayerMode.FULLSCREEN || playerMode == PlayerMode.MINI) {
         val isFull = playerMode == PlayerMode.FULLSCREEN
         Box(
             modifier = if (isFull) {
                 Modifier.fillMaxSize().background(Color.Black)
             } else {
-                Modifier.align(Alignment.BottomEnd).padding(24.dp).size(width = 340.dp, height = 191.dp)
+                // Dynamic docked size/position: a screen-width fraction at the chosen corner/edge, so it
+                // scales with the panel + UI zoom (unlike the old fixed 340×191 dp box).
+                Modifier.align(miniPos.alignment).padding(24.dp)
+                    .fillMaxWidth(tv.own.owntv.player.MiniPlayerSize.fraction(miniSizePct)).aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(14.dp)).background(Color.Black)
             },
         ) {
@@ -539,6 +621,20 @@ fun OwnTVShell(
                 }
                 // Live rewind controls apply to a Live-TV channel (live OR its timeshift archive).
                 val isLiveChannel = zapSource == MainSection.LIVE_TV
+                // Favorite toggle for whatever is playing: the live channel, the movie, or the series
+                // (episodes favorite their parent series). Picked by the section that armed the stream.
+                val favToggle: (() -> Unit)? = when {
+                    isLiveChannel -> previewChannel?.let { ch -> { liveVm.toggleFavorite(ch) } }
+                    zapSource == MainSection.MOVIES -> playingMovie?.let { m -> { movieVm.toggleFavorite(m) } }
+                    zapSource == MainSection.SERIES -> playingSeries?.let { s -> { seriesVm.toggleFavorite(s) } }
+                    else -> null
+                }
+                val favActive = when {
+                    isLiveChannel -> previewChannel?.let { liveFavoriteIds.contains(it.id) } ?: false
+                    zapSource == MainSection.MOVIES -> playingMovie?.let { movieFavoriteIds.contains(it.id) } ?: false
+                    zapSource == MainSection.SERIES -> playingSeries?.let { seriesFavoriteIds.contains(it.id) } ?: false
+                    else -> false
+                }
                 val epg by liveVm.nowNext.collectAsStateWithLifecycle()
                 val rawRecent by liveVm.recentlyWatched.collectAsStateWithLifecycle()
                 val recentChannels = remember(rawRecent, previewChannel) {
@@ -547,6 +643,8 @@ fun OwnTVShell(
                 PlayerHud(
                     player = if (liveOnExo) liveVm.previewEngine else mpvEngine, // HUD drives the active engine
                     onBack = exitPlayer,
+                    onPip = dockPlayer, // PiP/dock works for live on either engine now
+                    onAudioMode = toAudioMode,
                     // The channel-list overlay draws ABOVE the HUD; while it's open the HUD goes inert so
                     // its hide/error focus grabs can't yank D-pad focus off the overlay.
                     inert = showChannelList || showRecentChannels || showSubtitleSearch || showLocalSubPicker,
@@ -578,6 +676,16 @@ fun OwnTVShell(
                         { showLocalSubPicker = true }
                     } else null,
                     epg = epg,
+                    // In-stream favorite toggle for the current channel/movie/series.
+                    favorite = favActive,
+                    onToggleFavorite = favToggle,
+                    // Guide card for the playing channel (nowNext follows previewChannel = what's playing).
+                    liveEpgCard = if (isLiveChannel) {
+                        {
+                            val epg by liveVm.nowNext.collectAsStateWithLifecycle()
+                            tv.own.owntv.features.shell.components.LiveEpgCard(epg = epg)
+                        }
+                    } else null,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // OpenSubtitles search overlay (movies/episodes) — drawn above the HUD; the HUD is inert
@@ -585,8 +693,6 @@ fun OwnTVShell(
                 if (showSubtitleSearch) {
                     tv.own.owntv.features.subtitles.SubtitleSearchScreen(
                         onDismiss = { showSubtitleSearch = false },
-                        // §14/R1: the local-file path stays open from every dead end in the search.
-                        onSelectLocalFile = { showSubtitleSearch = false; showLocalSubPicker = true },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -631,7 +737,15 @@ fun OwnTVShell(
                     )
                 }
             } else {
-                MiniPlayer(player = if (liveOnExo) liveVm.previewEngine else mpvEngine, onExpand = expandPlayer, onClose = exitPlayer, modifier = Modifier.fillMaxSize())
+                MiniPlayer(
+                    player = if (liveOnExo) liveVm.previewEngine else mpvEngine,
+                    onExpand = expandPlayer,
+                    onClose = exitPlayer,
+                    onCycleSize = { scope.launch { settingsRepo.setMiniPlayerSizePct(tv.own.owntv.player.MiniPlayerSize.next(miniSizePct)) } },
+                    onCyclePosition = { scope.launch { settingsRepo.setMiniPlayerPosition(miniPos.next().name) } },
+                    onAudioMode = toAudioMode,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
       }
@@ -723,36 +837,36 @@ private fun railCategoriesFor(section: MainSection): List<RailCategory> = when (
     MainSection.HOME -> emptyList()
     MainSection.EPG -> emptyList()
     MainSection.LIVE_TV -> listOf(
-        RailCategory("FAV", "Favorites"),
-        RailCategory("HIS", "History"),
-        RailCategory("ALL", "All Channels"),
-        RailCategory("UK", "United Kingdom"),
-        RailCategory("US", "United States"),
-        RailCategory("DE", "Germany"),
-        RailCategory("SPO", "Sports"),
+        RailCategory("Favorites", OwnTVIcon.STAR),
+        RailCategory("History", OwnTVIcon.HISTORY),
+        RailCategory("All Channels"),
+        RailCategory("United Kingdom"),
+        RailCategory("United States"),
+        RailCategory("Germany"),
+        RailCategory("Sports"),
     )
     MainSection.MOVIES -> listOf(
-        RailCategory("FAV", "Favorites"),
-        RailCategory("HIS", "History"),
-        RailCategory("ALL", "All Movies"),
-        RailCategory("ACT", "Action"),
-        RailCategory("DRA", "Drama"),
-        RailCategory("COM", "Comedy"),
-        RailCategory("HOR", "Horror"),
+        RailCategory("Favorites", OwnTVIcon.STAR),
+        RailCategory("History", OwnTVIcon.HISTORY),
+        RailCategory("All Movies"),
+        RailCategory("Action"),
+        RailCategory("Drama"),
+        RailCategory("Comedy"),
+        RailCategory("Horror"),
     )
     MainSection.SERIES -> listOf(
-        RailCategory("FAV", "Favorites"),
-        RailCategory("HIS", "History"),
-        RailCategory("ALL", "All Series"),
-        RailCategory("DRA", "Drama"),
-        RailCategory("ACT", "Action"),
-        RailCategory("ANI", "Animation"),
-        RailCategory("DOC", "Documentary"),
+        RailCategory("Favorites", OwnTVIcon.STAR),
+        RailCategory("History", OwnTVIcon.HISTORY),
+        RailCategory("All Series"),
+        RailCategory("Drama"),
+        RailCategory("Action"),
+        RailCategory("Animation"),
+        RailCategory("Documentary"),
     )
     MainSection.DOWNLOADS -> listOf(
-        RailCategory("ALL", "All Downloads"),
-        RailCategory("MOV", "Movies"),
-        RailCategory("SER", "Series"),
+        RailCategory("All Downloads"),
+        RailCategory("Movies"),
+        RailCategory("Series"),
     )
     MainSection.SETTINGS -> emptyList()
 }

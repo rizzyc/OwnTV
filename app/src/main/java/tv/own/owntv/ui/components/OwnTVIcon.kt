@@ -23,7 +23,8 @@ enum class OwnTVIcon {
     PERSON, ADD, SETTINGS, PALETTE, THEME, ZOOM, PLAYLIST, EPG, VIDEO, INFO, SHARE, CHEVRON, FAVORITE,
     PAUSE, REWIND, FORWARD, AUDIO, SUBTITLE, SKIP_NEXT, SKIP_PREVIOUS,
     BACK, VOLUME_HIGH, VOLUME_LOW, VOLUME_MUTE, ASPECT, FULLSCREEN, FULLSCREEN_EXIT, PIP, CLOSE,
-    SORT, SWAP, DELETE,
+    SORT, SWAP, HEADPHONES, EXPAND,
+    IMAGE, DELETE,
 }
 
 @Composable
@@ -238,6 +239,14 @@ fun OwnTVIcon(
                 drawLineStroke(p(11.5f, 5f), p(16.5f, 7f), tint, stroke)      // upper flag
                 drawLineStroke(p(11.5f, 8.5f), p(16.5f, 10.5f), tint, stroke) // lower flag
             }
+            OwnTVIcon.HEADPHONES -> {
+                // Over-ear headphones: headband arc + two filled earcups.
+                drawArc(tint, 180f, 180f, false, topLeft = p(4f, 5f), size = Size(16f * s, 16f * s), style = stroke)
+                drawRoundRectStroke(p(4f, 13f), p(8f, 20f), 2f * s, tint, stroke)
+                drawRect(tint, topLeft = p(4.5f, 13.5f), size = Size(3f * s, 6f * s))
+                drawRoundRectStroke(p(16f, 13f), p(20f, 20f), 2f * s, tint, stroke)
+                drawRect(tint, topLeft = p(16.5f, 13.5f), size = Size(3f * s, 6f * s))
+            }
             OwnTVIcon.SUBTITLE -> {
                 drawRoundRectStroke(p(3f, 5f), p(21f, 19f), 2.5f * s, tint, stroke)
                 drawLineStroke(p(6f, 14f), p(11f, 14f), tint, stroke)
@@ -274,6 +283,22 @@ fun OwnTVIcon(
                 drawLineStroke(p(20f, 9f), p(20f, 4f), tint, stroke); drawLineStroke(p(20f, 4f), p(15f, 4f), tint, stroke)
                 drawLineStroke(p(4f, 15f), p(4f, 20f), tint, stroke); drawLineStroke(p(4f, 20f), p(9f, 20f), tint, stroke)
                 drawLineStroke(p(20f, 15f), p(20f, 20f), tint, stroke); drawLineStroke(p(20f, 20f), p(15f, 20f), tint, stroke)
+            }
+            OwnTVIcon.EXPAND -> { // ⤢ open-in-full: diagonal with arrowheads at both ends
+                drawLineStroke(p(6f, 18f), p(18f, 6f), tint, stroke)
+                drawLineStroke(p(18f, 6f), p(12.5f, 6f), tint, stroke)
+                drawLineStroke(p(18f, 6f), p(18f, 11.5f), tint, stroke)
+                drawLineStroke(p(6f, 18f), p(11.5f, 18f), tint, stroke)
+                drawLineStroke(p(6f, 18f), p(6f, 12.5f), tint, stroke)
+            }
+            OwnTVIcon.IMAGE -> { // photo/picture frame: rounded rect + sun + mountain
+                drawRoundRectStroke(p(3f, 5f), p(21f, 19f), 2f * s, tint, stroke)
+                drawCircle(tint, 1.2f * s, p(8f, 10f), style = Fill) // sun
+                // two-peak mountain ridge filling the lower frame
+                drawLineStroke(p(4.5f, 18f), p(9.5f, 12f), tint, stroke)
+                drawLineStroke(p(9.5f, 12f), p(13f, 15f), tint, stroke)
+                drawLineStroke(p(13f, 15f), p(16f, 11f), tint, stroke)
+                drawLineStroke(p(16f, 11f), p(19.5f, 18f), tint, stroke)
             }
             OwnTVIcon.FULLSCREEN_EXIT -> {
                 drawLineStroke(p(9f, 4f), p(9f, 9f), tint, stroke); drawLineStroke(p(9f, 9f), p(4f, 9f), tint, stroke)

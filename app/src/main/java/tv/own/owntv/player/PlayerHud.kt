@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +65,8 @@ import tv.own.owntv.ui.components.OwnTVButton
 import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.components.OwnTVSpinner
 import tv.own.owntv.ui.components.dialogPanel
+import tv.own.owntv.ui.theme.GlassSurface
+import tv.own.owntv.ui.theme.LocalActionSurface
 import tv.own.owntv.ui.theme.OwnTVTheme
 
 private val SPEEDS = listOf(0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
@@ -75,6 +78,9 @@ private enum class HudDialog { NONE, AUDIO, SUBS, SPEED, EPG_DETAILS, SUB_TIMING
 fun PlayerHud(
     player: PlaybackEngine,
     onBack: () -> Unit,
+    onPip: (() -> Unit)? = null,
+    // Switch to audio-only mode (stops video decode, surfaces the top-bar now-playing bar). Null hides it.
+    onAudioMode: (() -> Unit)? = null,
     // True while the shell draws an overlay ABOVE the HUD (e.g. the channel-list overlay). The HUD goes
     // inert: its auto-hide timer pauses and — crucially — it makes no focus requests, so it can't yank
     // D-pad focus off the overlay. The existing dialog guard below covers only the HUD's OWN dialogs;
@@ -105,6 +111,10 @@ fun PlayerHud(
     onSearchSubtitles: (() -> Unit)? = null,
     // Movie/episode only: pick a local subtitle file (plan §7) — no account needed, same gating.
     onSelectLocalSubtitle: (() -> Unit)? = null,
+    // Favorite toggle for the CURRENT item (live channel / movie / series). Null hides the button
+    // (no item context). [favorite] = current state — fills the star teal when true.
+    favorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
     // Live: open the recent channels overlay (Right while the controls are hidden). Null = not a live channel.
     onOpenRecentChannels: (() -> Unit)? = null,
     // Live: jump back to the previously watched channel (long-press Right while controls hidden).
@@ -151,7 +161,7 @@ fun PlayerHud(
     var controlsVisible by remember { mutableStateOf(true) }
     var wakeTick by remember { mutableIntStateOf(0) }
     val forceShow = error != null || dialog != HudDialog.NONE
-    
+
     // Key-down timestamp for long-press detection on the Right arrow (Recall/Zap).
     var rightDownAt by remember { mutableStateOf(0L) }
     // First Back hides the controls (instead of leaving the channel); with the controls already hidden
@@ -201,6 +211,9 @@ fun PlayerHud(
         } else runCatching { catchFocus.requestFocus() }
     }
 
+    // The player sits over opaque video (never a glass surface — see Glass.kt), so its HUD buttons
+    // stay flat regardless of glass mode: opt out of the DIALOGS default explicitly.
+    CompositionLocalProvider(LocalActionSurface provides null) {
     Box(
         modifier = modifier.fillMaxSize().onPreviewKeyEvent { e ->
             // --- DirectionRight (Recent Channels / Zap) ---
@@ -273,8 +286,10 @@ fun PlayerHud(
                     onScrubLive = onScrubLive, timeshiftOffsetSec = timeshiftOffsetSec,
                     compatMode = compatMode, onToggleCompatMode = toggleCompat,
                     vodOnExo = vodOnExo, onToggleVodEngine = toggleVod,
+                    onInfo = { showInfo = !showInfo }, infoOn = showInfo,
+                    favorite = favorite, onToggleFavorite = onToggleFavorite,
+                    onOpenDialog = { dialog = it }, onPip = onPip, onAudioMode = onAudioMode, onBack = onBack,
                     onInfo = { dialog = HudDialog.EPG_DETAILS },
-                    onOpenDialog = { dialog = it },
                     epg = epg,
                     modifier = Modifier.align(Alignment.BottomStart),
                 )
@@ -342,6 +357,7 @@ fun PlayerHud(
             buffering -> OwnTVSpinner(modifier = Modifier.align(Alignment.Center), sizeDp = 56)
         }
     }
+    } // CompositionLocalProvider
 
     when (dialog) {
         // Track lists are SNAPSHOT once when the dialog opens (re-polled only while still empty —
@@ -502,6 +518,9 @@ private fun BottomBar(
     onScrubLive: ((Int) -> Unit)?, timeshiftOffsetSec: Int?,
     compatMode: Boolean?, onToggleCompatMode: (() -> Unit)?,
     vodOnExo: Boolean?, onToggleVodEngine: (() -> Unit)?,
+    onInfo: (() -> Unit)? = null, infoOn: Boolean = false,
+    favorite: Boolean = false, onToggleFavorite: (() -> Unit)? = null,
+    onOpenDialog: (HudDialog) -> Unit, onPip: (() -> Unit)?, onAudioMode: (() -> Unit)?, onBack: () -> Unit, modifier: Modifier = Modifier,
     onInfo: (() -> Unit)? = null,
     onOpenDialog: (HudDialog) -> Unit,
     epg: EpgNowNext?,
@@ -525,6 +544,27 @@ private fun BottomBar(
                 Spacer(Modifier.height(10.dp))
             }
         }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().focusGroup()) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CtrlButton(volumeIcon(volume)) { onOpenDialog(HudDialog.VOLUME) }
+                SpeedButton(label = speedLabel, active = speedLabel != "1.0x") { onOpenDialog(HudDialog.SPEED) }
+                CtrlButton(OwnTVIcon.SUBTITLE, badge = subCount.takeIf { it > 0 }) { onOpenDialog(HudDialog.SUBS) }
+                CtrlButton(OwnTVIcon.AUDIO, badge = audioCount.takeIf { it > 1 }) { onOpenDialog(HudDialog.AUDIO) }
+                // Stream technical info (codec/res/HDR/bitrate/decoder/audio/buffer) — toggles the overlay.
+                if (onInfo != null) CtrlButton(OwnTVIcon.VIDEO, active = infoOn) { onInfo() }
+                // Favorite the current channel/movie/series without leaving the stream (teal star = on).
+                if (onToggleFavorite != null) CtrlButton(OwnTVIcon.STAR, active = favorite) { onToggleFavorite() }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Live "compatibility mode" (Live TV + channels opened from the Guide): pin this channel
+                // to mpv. The pill shows the active engine and flips on click (teal while pinned to mpv).
+                if (onToggleCompatMode != null) {
+                    EngineToggle(label = if (compatMode == true) "MPV" else "EXO", active = compatMode == true) { onToggleCompatMode() }
+                }
+                // VOD engine toggle (Movies/Series): flip THIS movie/episode between mpv and ExoPlayer.
+                // The pill shows the active engine (teal while ExoPlayer owns playback).
+                if (onToggleVodEngine != null) {
+                    EngineToggle(label = if (vodOnExo == true) "EXO" else "MPV", active = vodOnExo == true) { onToggleVodEngine() }
 
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             // LEFT: Logo + Current Show
@@ -568,7 +608,7 @@ private fun BottomBar(
                     CtrlButton(OwnTVIcon.SUBTITLE, badge = subCount.takeIf { it > 0 }) { onOpenDialog(HudDialog.SUBS) }
                     CtrlButton(OwnTVIcon.AUDIO, badge = audioCount.takeIf { it > 1 }) { onOpenDialog(HudDialog.AUDIO) }
                     if (onInfo != null) CtrlButton(OwnTVIcon.INFO, active = false) { onInfo() }
-                    
+
                     Spacer(Modifier.width(8.dp))
 
                     // Toggle
@@ -579,6 +619,12 @@ private fun BottomBar(
                         EngineToggle(label = if (vodOnExo == true) "EXO" else "MPV", active = vodOnExo == true) { onToggleVodEngine() }
                     }
                 }
+                // Aspect/zoom works in every mode now — direct mode resizes the surface view itself
+                // (see MpvVideoSurface), GL mode scales internally.
+                CtrlButton(OwnTVIcon.ASPECT, active = zoomMode != ZoomMode.FIT) { onOpenDialog(HudDialog.ZOOM) }
+                if (onPip != null) CtrlButton(OwnTVIcon.PIP) { onPip() }
+                if (onAudioMode != null) CtrlButton(OwnTVIcon.HEADPHONES) { onAudioMode() }
+                CtrlButton(OwnTVIcon.FULLSCREEN_EXIT) { onBack() }
             }
         }
     }
@@ -1068,7 +1114,7 @@ private fun formatSubDelay(ms: Int): String = when {
 
 @Composable
 private fun StepButton(label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    FocusableSurface(onClick = onClick, enabled = enabled, modifier = modifier.size(64.dp), shape = RoundedCornerShape(18.dp), contentAlignment = Alignment.Center) { _ ->
+    FocusableSurface(onClick = onClick, enabled = enabled, modifier = modifier.size(64.dp), shape = RoundedCornerShape(18.dp), contentAlignment = Alignment.Center, surface = GlassSurface.DIALOGS) { _ ->
         Text(label, style = MaterialTheme.typography.headlineMedium, color = if (enabled) OwnTVTheme.colors.onSurface else OwnTVTheme.colors.outline)
     }
 }
@@ -1089,10 +1135,13 @@ private fun DialogScaffold(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        tv.own.owntv.ui.theme.PopupFontTheme {
+        // Compact glass popup matching the storage picker: smaller font + narrow box.
+        tv.own.owntv.ui.theme.PopupFontTheme(fontScale = 0.72f) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                Column(modifier = Modifier.width(264.dp).clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainerHigh).padding(14.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                // Liquid glass panel (same translucent chrome as the volume/timing dialogs) — the
+                // inner LazyColumn manages its own scroll, so scroll = false.
+                Column(modifier = Modifier.dialogPanel(width = 260.dp, corner = 16.dp, padding = 14.dp, scroll = false)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                     Spacer(Modifier.height(8.dp))
                     // Cap to the screen (minus dialog chrome) so all rows stay reachable on small screens.
                     val listMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp - 160.dp).coerceIn(140.dp, 240.dp)
@@ -1109,6 +1158,7 @@ private fun OptionRow(label: String, selected: Boolean, modifier: Modifier = Mod
     FocusableSurface(
         onClick = onClick, modifier = modifier.fillMaxWidth(), selected = selected, shape = RoundedCornerShape(12.dp),
         selectedContainerColor = colors.primaryContainer, contentAlignment = Alignment.CenterStart,
+        surface = GlassSurface.DIALOGS,
     ) { focused ->
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = if (selected) colors.onPrimaryContainer else if (focused) colors.primary else colors.onSurface)
@@ -1209,7 +1259,7 @@ private fun DetailedInfoDialog(
                         )
                     }
                 }
-                
+
                 Spacer(Modifier.height(24.dp))
                 Text(
                     "Press any button to close",

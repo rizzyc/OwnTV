@@ -22,10 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +52,9 @@ import tv.own.owntv.ui.components.dialogPanel
 import tv.own.owntv.ui.components.OwnTVButtonStyle
 import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.theme.Dimens
+import tv.own.owntv.ui.theme.GlassSurface
 import tv.own.owntv.ui.components.roundedPanel
+import tv.own.owntv.ui.components.trapAllFocusExit
 import tv.own.owntv.ui.theme.OwnTVTheme
 
 /** Common languages offered for the audio/subtitle preference (code → display name; "" = no preference). */
@@ -95,6 +99,11 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
     val audioLang by vm.preferredAudioLang.collectAsStateWithLifecycle()
     val subLang by vm.preferredSubLang.collectAsStateWithLifecycle()
     val resumeMode by vm.resumeMode.collectAsStateWithLifecycle()
+    val liveLatency by vm.liveLatencyMode.collectAsStateWithLifecycle()
+    val liveCustomSecs by vm.liveLatencyCustomSecs.collectAsStateWithLifecycle()
+    // Low-latency acknowledgement popup (shown for "Low latency" and below-Balanced custom values).
+    // First lambda runs on "I understand", second on "Cancel".
+    var lowWarning by remember { mutableStateOf<Pair<() -> Unit, () -> Unit>?>(null) }
 
     // OpenSubtitles account lives as an in-place sub-screen of this tab (plan §15). These three
     // are declared before the early return so they survive while the sub-screen is shown — that's
@@ -122,10 +131,29 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
     // intercepts it — it consults dialogReturn first (and clears it) instead of hijacking.
     val dialogRowFocus = remember { Dialog.entries.associateWith { FocusRequester() } }
     var dialogReturn by remember { mutableStateOf<FocusRequester?>(null) }
-    LaunchedEffect(dialog) {
+    // Hoisted scroll state: snapshot at click time, restore on dialog close, so the list doesn't
+    // visibly jump/scroll-animate when a scrim picker opens or closes over it (same fix as the
+    // Settings root list — Compose resets the scrollable's offset when a scrim dialog tears down).
+    val scrollState = rememberScrollState()
+    var savedScroll by remember { mutableIntStateOf(0) }
+    val anyDialogOpen = dialog != Dialog.NONE || lowWarning != null
+    LaunchedEffect(dialog, lowWarning) {
         if (dialog != Dialog.NONE) {
-            dialogReturn = dialogRowFocus.getValue(dialog)
+            // The custom-seconds dialog has no row of its own — it belongs to the Live latency row.
+            val returnRow = if (dialog == Dialog.LIVE_CUSTOM) Dialog.LIVE_LATENCY else dialog
+            dialogReturn = dialogRowFocus.getValue(returnRow)
+        } else if (lowWarning != null) {
+            // The warning popup has no row of its own — it always returns to the Live latency row.
+            // Re-assert this here because the picker→popup transition lets focus dip back into the
+            // list, firing onEnter and clearing dialogReturn before the popup grabs focus.
+            dialogReturn = dialogRowFocus.getValue(Dialog.LIVE_LATENCY)
         } else {
+            // Don't steal focus back to the row while the low-latency warning popup is up — it keeps
+            // focus itself. Restore only once it (and every dialog) is closed. First snap the scroll
+            // back to where the user was (one frame, so the scrim is gone) — then the opener row is
+            // already in view and requestFocus() won't animate.
+            withFrameNanos { }
+            runCatching { scrollState.scrollTo(savedScroll) }
             dialogReturn?.let { row ->
                 kotlinx.coroutines.delay(80)
                 runCatching { row.requestFocus() }
@@ -144,14 +172,21 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
             // so it must prefer the pending return row over the first row.
             .focusProperties {
                 onEnter = {
-                    val target = dialogReturn ?: if (returnedFromOpenSub) openSubRowFocus else firstFocus
-                    dialogReturn = null
-                    returnedFromOpenSub = false
-                    runCatching { target.requestFocus() }
+                    if (lowWarning != null) {
+                        // The warning popup is opening and will grab focus itself. Route the
+                        // transitional dip to the Live latency row WITHOUT clearing dialogReturn,
+                        // so the popup-close restore still has a target to return to.
+                        runCatching { dialogRowFocus.getValue(Dialog.LIVE_LATENCY).requestFocus() }
+                    } else {
+                        val target = dialogReturn ?: if (returnedFromOpenSub) openSubRowFocus else firstFocus
+                        dialogReturn = null
+                        returnedFromOpenSub = false
+                        runCatching { target.requestFocus() }
+                    }
                 }
             }
             .focusGroup()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 40.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -189,14 +224,14 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
             desc = "Aspect/zoom applied when playback starts.",
             chip = zoomMode.label, chevron = true,
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.ZOOM)),
-            onClick = { dialog = Dialog.ZOOM },
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.ZOOM },
         )
         Row2(
             icon = OwnTVIcon.PLAY, title = "Resume playback",
             desc = "What to do when a movie or episode has a saved position.",
             chip = resumeMode.label, chevron = true,
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.RESUME)),
-            onClick = { dialog = Dialog.RESUME },
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.RESUME },
         )
 
         Divider()
@@ -206,18 +241,18 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
             desc = "Scale subtitle text.",
             chip = subSizeName(subScale), chevron = true,
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.SUB_SIZE)),
-            onClick = { dialog = Dialog.SUB_SIZE },
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.SUB_SIZE },
         )
         Row2(
             icon = OwnTVIcon.SUBTITLE, title = "Preferred subtitle language",
             desc = "Auto-select this subtitle track when available.",
             chip = langName(subLang), chevron = true,
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.SUB_LANG)),
-            onClick = { dialog = Dialog.SUB_LANG },
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.SUB_LANG },
         )
         Row2(
-            icon = OwnTVIcon.SUBTITLE, title = "OpenSubtitles account",
-            desc = "Sign in to search and download subtitles for movies and series episodes. " +
+            icon = OwnTVIcon.SUBTITLE, title = "OpenSubtitles",
+            desc = "Sign in to search and download subtitles, and manage downloaded subtitles. " +
                 "Per profile; a free opensubtitles.com account is required.",
             chevron = true,
             modifier = Modifier.focusRequester(openSubRowFocus),
@@ -231,14 +266,26 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
             desc = "Auto-select this audio track when available.",
             chip = langName(audioLang), chevron = true,
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.AUDIO_LANG)),
-            onClick = { dialog = Dialog.AUDIO_LANG },
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.AUDIO_LANG },
         )
         Row2(
             icon = OwnTVIcon.AUDIO, title = "Audio sync",
             desc = "Shift audio earlier or later to match the video.",
             chip = "%+d ms".format(audioDelay), chevron = true,
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.AUDIO_SYNC)),
-            onClick = { dialog = Dialog.AUDIO_SYNC },
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.AUDIO_SYNC },
+        )
+
+        Divider()
+        GroupLabel("Live TV")
+        Row2(
+            icon = OwnTVIcon.LIVE_TV, title = "Live latency",
+            desc = "How close to the live broadcast to play. Lower means closer to live but a smaller " +
+                "buffer, so weak streams may stutter or reconnect more. Applies to the next channel you open.",
+            chip = if (liveLatency == tv.own.owntv.features.settings.data.LiveLatency.CUSTOM) "${liveCustomSecs}s" else liveLatency.label,
+            chevron = true,
+            modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.LIVE_LATENCY)),
+            onClick = { savedScroll = scrollState.value; dialog = Dialog.LIVE_LATENCY },
         )
 
         Divider()
@@ -297,11 +344,86 @@ fun VideoPlayerSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier)
             onReset = { vm.setAudioDelayMs(0) },
             onDismiss = { dialog = Dialog.NONE },
         )
+        Dialog.LIVE_LATENCY -> PickerDialog(
+            title = "Live latency",
+            options = tv.own.owntv.features.settings.data.LiveLatency.entries.map { it.name to it.label },
+            selected = liveLatency.name,
+            onSelect = { name ->
+                val mode = tv.own.owntv.features.settings.data.LiveLatency.fromName(name)
+                dialog = Dialog.NONE
+                when (mode) {
+                    // "Low latency" — warn before applying; Cancel leaves the current choice untouched.
+                    tv.own.owntv.features.settings.data.LiveLatency.LOW ->
+                        lowWarning = Pair({ vm.setLiveLatencyMode(mode) }, {})
+                    // "Custom" — enter the seconds; the below-Balanced warning fires when that dialog closes.
+                    tv.own.owntv.features.settings.data.LiveLatency.CUSTOM -> {
+                        vm.setLiveLatencyMode(mode)
+                        dialog = Dialog.LIVE_CUSTOM
+                    }
+                    else -> vm.setLiveLatencyMode(mode)
+                }
+            },
+            onDismiss = { dialog = Dialog.NONE },
+        )
+        Dialog.LIVE_CUSTOM -> StepperDialog(
+            title = "Custom live buffer",
+            value = liveCustomSecs,
+            step = 1,
+            min = tv.own.owntv.features.settings.data.LiveBuffer.CUSTOM_MIN,
+            max = tv.own.owntv.features.settings.data.LiveBuffer.CUSTOM_MAX,
+            format = { "${it}s" },
+            onSet = { vm.setLiveLatencyCustomSecs(it) },
+            onReset = { vm.setLiveLatencyCustomSecs(tv.own.owntv.features.settings.data.LiveBuffer.CUSTOM_DEFAULT) },
+            onDismiss = {
+                dialog = Dialog.NONE
+                // A below-Balanced custom value gets the same acknowledgement; Cancel reverts to Balanced.
+                if (tv.own.owntv.features.settings.data.LiveBuffer.isLowLatency(liveCustomSecs)) {
+                    lowWarning = Pair({}, { vm.setLiveLatencyMode(tv.own.owntv.features.settings.data.LiveLatency.BALANCED) })
+                }
+            },
+        )
         Dialog.NONE -> Unit
+    }
+
+    lowWarning?.let { (onConfirm, onCancel) ->
+        LiveLatencyWarningDialog(
+            onConfirm = { lowWarning = null; onConfirm() },
+            onCancel = { lowWarning = null; onCancel() },
+        )
     }
 }
 
-private enum class Dialog { NONE, ZOOM, SUB_SIZE, SUB_LANG, AUDIO_LANG, AUDIO_SYNC, RESUME }
+/** Acknowledgement popup when picking a below-Balanced live buffer (Low latency, or a low custom value). */
+@Composable
+private fun LiveLatencyWarningDialog(onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val colors = OwnTVTheme.colors
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    BackHandler { onCancel() }
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).trapAllFocusExit().focusGroup(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(modifier = Modifier.dialogPanel(width = 500.dp, padding = 28.dp)) {
+            Text("⚠️ Low latency", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Playing closer to the live broadcast leaves a smaller buffer. On slower connections or " +
+                    "unstable streams this can cause more buffering, stutter, or reconnects.\n\n" +
+                    "Choose Balanced if a channel becomes unreliable.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OwnTVButton("Cancel", onClick = onCancel, style = OwnTVButtonStyle.SECONDARY)
+                Spacer(Modifier.weight(1f))
+                OwnTVButton("I understand", onClick = onConfirm, modifier = Modifier.focusRequester(firstFocus))
+            }
+        }
+    }
+}
+
+private enum class Dialog { NONE, ZOOM, SUB_SIZE, SUB_LANG, AUDIO_LANG, AUDIO_SYNC, RESUME, LIVE_LATENCY, LIVE_CUSTOM }
 
 // --- Shared building blocks (kept local to the settings sub-screens) ---
 
@@ -312,6 +434,7 @@ internal fun Header(title: String, onBack: () -> Unit) {
             onClick = onBack,
             modifier = Modifier.size(44.dp),
             shape = RoundedCornerShape(14.dp),
+            surface = GlassSurface.CARDS,
             contentAlignment = Alignment.Center,
         ) { _ -> OwnTVIcon(OwnTVIcon.BACK, tint = OwnTVTheme.colors.onSurface, modifier = Modifier.size(20.dp)) }
         Text(title, style = MaterialTheme.typography.headlineLarge, color = OwnTVTheme.colors.onSurface)
@@ -357,6 +480,7 @@ internal fun Row2(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
+        surface = GlassSurface.CARDS,
         contentAlignment = Alignment.CenterStart,
     ) { _ ->
         Row(
@@ -409,9 +533,9 @@ internal fun PickerDialog(
     LaunchedEffect(Unit) { runCatching { (if (searchable) searchFr else fr).requestFocus() } }
     BackHandler { onDismiss() }
     tv.own.owntv.ui.theme.PopupFontTheme {
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup(), contentAlignment = Alignment.Center) {
         Column(
-            modifier = Modifier.width(280.dp).clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainerHigh).padding(14.dp),
+            modifier = Modifier.dialogPanel(width = 280.dp, corner = 16.dp, padding = 14.dp, scroll = false),
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Spacer(Modifier.height(10.dp))
@@ -421,6 +545,7 @@ internal fun PickerDialog(
                     onQueryChange = { query = it },
                     placeholder = "Search…",
                     modifier = Modifier.fillMaxWidth().focusRequester(searchFr),
+                    surface = GlassSurface.DIALOGS,
                 )
                 Spacer(Modifier.height(12.dp))
             }
@@ -436,6 +561,7 @@ internal fun PickerDialog(
                         shape = RoundedCornerShape(12.dp),
                         selectedContainerColor = colors.primaryContainer,
                         contentAlignment = Alignment.CenterStart,
+                        surface = GlassSurface.DIALOGS,
                     ) { _ ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(label, style = MaterialTheme.typography.bodyMedium, color = if (isSel) colors.onPrimaryContainer else colors.onSurface, modifier = Modifier.weight(1f))
@@ -471,7 +597,7 @@ internal fun StepperDialog(
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
     BackHandler { onDismiss() }
     tv.own.owntv.ui.theme.PopupFontTheme {
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier.dialogPanel(width = 280.dp, corner = 16.dp, padding = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -503,5 +629,6 @@ private fun StepBtn(label: String, enabled: Boolean, modifier: Modifier = Modifi
         modifier = modifier.size(40.dp),
         shape = RoundedCornerShape(12.dp),
         contentAlignment = Alignment.Center,
+        surface = GlassSurface.DIALOGS,
     ) { _ -> Text(label, style = MaterialTheme.typography.titleMedium, color = if (enabled) colors.onSurface else colors.outline) }
 }

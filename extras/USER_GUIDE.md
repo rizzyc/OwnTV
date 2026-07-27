@@ -33,17 +33,19 @@ submission must include it. *Core idea from a community suggestion (PR #66 by @z
 
 ---
 
-## ⚡ Adding a playlist — priority sync
+## ⚡ Adding a playlist — per-section sync
 
 - **Run in background**: while a playlist is importing (setup wizard or Settings), press
   **Run in background** to enter the app right away — the import keeps going, and a small
   **status pill at the bottom of the screen** shows its progress ("Syncing *playlist* · N items").
-- When adding an **Xtream** playlist you can pick what imports **first** (e.g. **Live TV only**).
-  You get into the app as soon as that part is ready — **movies and series keep importing in the
-  background**, even if you leave the screen or the device goes to sleep.
-- **Stalker portals do this automatically**: live channels import in seconds, and the (much slower,
-  provider-paged) movies & series catalog fills in via a background sync that survives app
-  restarts. The status pill shows it running; re-syncs skip categories that haven't changed.
+- When adding an **Xtream** or **Stalker** playlist you can pick **What to sync** per section:
+  **Now** imports first (you get into the app as soon as that part is ready), **Later** syncs
+  in the background, and **Off** means the section is never fetched or shown. You can turn an
+  Off section back on later from **Settings → Manage sources → Edit**.
+- **Stalker portals default to Live Now, Movies/Series Later** because Stalker VOD has no bulk
+  endpoint (~14 items per page) — the movies & series crawl runs as a background worker that
+  survives app restarts. The status pill shows it running; re-syncs skip categories that haven't
+  changed.
 - **Re-syncs are incremental**: refreshing a playlist only writes what actually changed on the
   provider, so re-syncing big playlists is much faster.
 - **M3U playlists can carry movies and series too** — tag entries in the playlist and OwnTV sorts
@@ -146,6 +148,15 @@ or **narrow the whole app to just one**.
 - **Live preview**: focus a channel and its video plays in the preview pane (with the **real stream
   resolution**, e.g. `1080p`/`4K`, so a mislabelled "4K" channel can't fool you). Toggle this in
   **Settings → Playback → Live preview**; sound for the preview is **Settings → Playback → Preview audio**.
+- 🖼️ **The preview pane is info-only now.** There are **no buttons** in it — Favorite, Rename, Hide,
+  Match EPG and Catch-up all live in the **long-press menu** (below). Because nothing in the pane is
+  focusable, **right-arrow no longer drops you onto the buttons by accident** — D-pad stays in the
+  channel list. A short note at the bottom reminds you: **OK to watch fullscreen · long-press for options**.
+- 🏷️ **Channel info row**: under the name, small chips show the channel's **real category** (so a
+  channel you reached via Favorites / History / All still shows the category it actually belongs to),
+  its **genre** with a colour dot, **catch-up** availability (with days, e.g. `Catch-up · 7d`), and
+  **EPG coverage** (`EPG · Nd` when the stored guide span is known, else `EPG` / `No EPG`). Unmatched
+  categories get a neutral grey **Other** dot — every channel has a genre marker.
 - 📺 **Now playing on every row**: each channel in the list shows the **programme currently airing**
   (a small line under the name) when guide data is available — so you can see what's on at a glance.
   Channels with no guide show a single line as before.
@@ -166,7 +177,8 @@ or **narrow the whole app to just one**.
   so a short list reaches the end in one press for free. (Long‑press is disabled on the built‑in **All**
   list — jumping to the 170,000th item is pointless — but short‑press skipping still works there.) Set the
   skip counts or turn it off in **Settings → Content → CH+- Key Paging** (default: on, 10 items per press).
-  Same shortcut works in **Movies**, **Series** (grid + episode list).
+  Same shortcut works in **Movies**, **Series** (grid + episode list), and the category list in
+  **Settings → Customize Categories & Items**.
 
 ### Inside the full‑screen live player
 - 🗓️ **Guide card**: bring up the controls (press OK) and a card on the **right edge** shows the
@@ -207,7 +219,8 @@ or **narrow the whole app to just one**.
   🔵 blue = music · 🩵 teal = documentary. Channels whose category doesn't match any of these show
   **no dot** (a missing dot is intentional — better than a misleading colour). The dot reflects the
   channel's category/group, not its individual name, so it depends on how your provider names its
-  categories.
+  categories. (The **Live preview** info row uses the same colour system, but there unmatched
+  categories show a neutral grey **Other** dot so every channel still has a genre marker.)
 - 📋 **Cursor preview strip**: while browsing a row (move **Right** into the timeline), a strip at the
   bottom shows the programme under the cursor — title, channel, time, runtime, catch‑up, synopsis —
   without opening it. Press **OK** to open the full details.
@@ -217,7 +230,10 @@ or **narrow the whole app to just one**.
   guide keeps downloading.
 - 🔄 **EPG sync status**: when a guide feed is downloading (a manual resync or the automatic startup/
   staleness refresh), the same **status pill** that reports playlist syncs shows "Updating guide ·
-  *source* · N programmes" at the bottom of the screen.
+  *source* · N programmes" at the bottom of the screen. When a **playlist sync finishes** the same pill
+  shows the result for a few seconds — "Sync complete · *source* · N categories added", or "Sync
+  failed"/"Sync cancelled" — so you always know how a resync ended; if several finish back-to-back
+  they queue and show one after another.
 - ⭐ **Favourites from the Guide**: **long‑press a channel label** to add/remove it from Favourites
   (the same menu also holds the EPG match options), or use the **Favourite** button inside a
   programme's details. Stars apply everywhere — Live TV, Search, and the Home Favourites rail.
@@ -376,11 +392,30 @@ Bring up the controls in any full‑screen player (press OK / a direction). The 
 | **Subtitles** | Pick a subtitle track (incl. **image subtitles**) and set **subtitle delay**. Live channels with **embedded closed captions (CC)** — common on US channels — show a CC track on both engines; on mpv, selecting it briefly switches the channel to software decoding (≤1080p) and hardware decoding returns when CC is turned off. On raw `.ts` channels the CC entry always appears, even when the channel carries no captions. |
 | **Audio** | Pick an audio track, and **A/V sync** (audio delay, **±50 ms** steps) — use this if surround makes lips drift. |
 | **Info** (ⓘ) | Toggle the **stream info overlay**: codec · resolution · fps · HDR · bitrate · decoder · audio · buffer. |
+| **Favorite** (★) | Add or remove what you're watching from **Favorites** without leaving the stream — a live channel, a movie, or a series (an episode favorites its parent show). The star fills when it's already a favorite. |
 | **Speed** | Playback speed (VOD). |
 | **MPV/EXO (⇄)** | Live: **compatibility mode** — pin the channel to mpv. Movies/Series: **switch this item between mpv and ExoPlayer** (shows the active engine; teal on the non‑default one). Flipping it briefly confirms "Switched to MPV/ExoPlayer" at the bottom. |
 | **Aspect/Zoom** | Change aspect ratio / zoom (works in every render mode). |
 | **PiP** | Picture‑in‑picture for live. |
+| **Headphones** | **Audio Mode** — see below. |
 | **Volume** | mpv VODs/channels can be **boosted to 150%** for quiet streams. |
+
+---
+
+## 🎧 Audio Mode (listen with the screen free)
+
+Audio Mode plays the **sound only** and stops video decoding entirely, so you can browse the app
+while the current channel, movie or episode keeps playing. A compact **now‑playing bar** appears in
+the top bar — an animated equaliser, the title, and controls (play/pause, previous, next, volume,
+fullscreen, close). Live shows a pulsing **LIVE** badge; movies/episodes show a slim progress line
+with the remaining time.
+
+- **Turn it on** with the **headphones button** on the full‑screen player controls, or on the docked
+  mini‑player.
+- **Using the bar (D‑pad):** move focus onto it and the whole bar highlights; press **OK** to step
+  **inside**. Now **Left/Right** move between the buttons and **OK** runs the highlighted one. Focus
+  stays inside the bar — press **Back** to step out.
+- **Fullscreen** returns to full video; **close** (✕) stops playback.
 
 ---
 
@@ -390,12 +425,13 @@ For **movies and series episodes** (streamed or downloaded), the player's **Subt
 **ADD SUBTITLES** section:
 
 - **Search OpenSubtitles** — needs a free [opensubtitles.com](https://www.opensubtitles.com) account,
-  connected per profile in **Settings → Video Player → Subtitles → OpenSubtitles account** (or right
-  from the dialog that appears if you're not signed in). The search is pre-filled for the playing
-  title; use **Edit search** if the provider's name is odd, and **All languages** to widen it. Pick a
-  result and it downloads, turns on immediately, and is remembered for that title. Your remaining
-  daily downloads (set by OpenSubtitles per account) show in the account screen and after each
-  download — re-downloading something you already fetched costs nothing.
+  connected per profile in **Settings → Video Player → Subtitles → OpenSubtitles**. The search is
+  pre-filled for the playing title; use **Edit search** if the provider's name is odd, and **All
+  languages** to widen it. Pick a result and it downloads, turns on immediately, and is remembered
+  for that title. Your remaining daily downloads (set by OpenSubtitles per account) show in the
+  account screen and after each download — re-downloading something you already fetched costs
+  nothing. If you open this while not signed in, it shows a note pointing you to that Settings screen
+  to connect your account.
 - **Select local subtitle file** — no account or internet needed. Browse USB/internal storage for a
   `.srt` / `.ass` / `.ssa` / `.vtt` / `.webvtt` file. Non-UTF-8 files (Arabic, etc.) are converted
   automatically, and OwnTV keeps its own copy so the subtitle survives unplugging the USB.
@@ -404,7 +440,7 @@ For **movies and series episodes** (streamed or downloaded), the player's **Subt
 - On **replay**, previously downloaded subtitles for the title are re-listed in the Subtitles menu
   (not auto-selected) — pick one and its saved timing comes back too.
 - **Deleting**: long-press a movie/episode → **Delete OpenSub subtitles**, or manage everything in
-  **Settings → … → OpenSubtitles account → Delete subtitles** (per profile).
+  **Settings → … → OpenSubtitles → Delete subtitles** (per profile).
 
 ---
 
@@ -413,18 +449,40 @@ For **movies and series episodes** (streamed or downloaded), the player's **Subt
 - **Settings → Customize Categories & Items**: **hide, rename and reorder** categories, plus **unhide**
   individual channels, movies and series from one place. Pick a section at the top (Live TV / Movies /
   Series) — hidden items are listed first, each with an **Unhide** button, and your categories follow below.
+  With a long provider category list, use **CH+ / CH−** to page it (long‑press = first/last folder).
   - **Hide a range of categories fast**: focus a category's **Hide** button and **long‑press (select‑hold)** it to
     enter **span/range mode**. Then scroll **up or down** — every category between your starting point and the
     category you land on gets hidden together as a range. Handy for quickly hiding a big block of categories (or
     even scrolling all the way to hide most of the list) instead of hiding them one by one.
+  - 🗂️ **New category behavior (Show / Hide)**: at the top of the screen, choose what happens to a
+    category your provider adds on a **later re-sync** — **Show** (default) or **Hide** it automatically.
+    Handy if you keep only a few categories visible and don't want new ones popping up. It's per profile
+    and rides in Backup & Restore. When a re-sync changes categories, the completion message tells you how
+    many were **added / removed**. With two or more playlists in view, category lists are **grouped by
+    provider** and each Customize row shows which provider it belongs to.
   - 🔒 **Optional PIN lock**: tap **Set PIN** at the top-right to lock this screen. Once set, opening
     Customize Categories & Items asks for the PIN each time, so nobody else can unhide items or change your category
     setup. The PIN is per-profile and is **not** included in backups (so a restore can never lock you out).
     Change or remove it from the **Change PIN** / **Remove lock** buttons at the top-right.
 - **Settings → Theme / Accent colour / UI Zoom**: dark/AMOLED/light, a tint colour, and scale the whole UI.
+  - The **Accent colour** dialog has quick presets plus a full colour picker: focus the **hue bar** or the
+    **saturation/brightness square**, press **OK** to step in (it glows amber), move with the **D-pad**, then
+    **OK/Back** to step out. A live preview shows the result. You can also type an exact **hex code** and **Apply**.
   - ⚠️ Going **below 85% zoom** shows a warning first — lower zoom draws many more items at once, which can
     crash devices with limited memory (e.g. 2 GB TV sticks) with big playlists/EPG. Press **OK** to accept
     and continue, or **Back** to stay at 85%.
+- **Settings → Glass Effect**: a **frosted‑glass look** — panels turn translucent with a
+  real blurred backdrop over an optional **background photo**.
+  - The dialog has **Liquid glass On/Off**, a **Background image** chooser, a **Transparency** stepper
+    (20–95%, higher = more solid), a **Blur / Frost** stepper (0–100%), a **Surfaces** menu, and **Reset**.
+  - **Background image — Local or Remote.** **Local** browses USB/device storage for a JPG/PNG/WebP/BMP
+    (it's copied into the app, so unplugging the stick can't blank it). **Remote** shows a **PIN + QR** —
+    scan it with your phone on the same Wi‑Fi, enter the PIN, send a photo, and it applies instantly.
+    **Clear** removes the background.
+  - **Surfaces** toggles the glass per area — content panels, sidebar, preview panes, dialogs & popups,
+    top bar, cards, mini‑player — or all at once. Turning everything off turns glass off.
+  - The frost (blur) needs a background image and **Android 12+**; otherwise panels are simply
+    translucent. All glass settings are kept in backups.
 - **Settings → Animations**: turn interface motion **off** for a snappier feel on lower‑end TV boxes.
 - **Profiles** (Settings → Profiles): multiple viewers, a **Kids mode**, and **PIN locks**.
 
@@ -438,14 +496,23 @@ For **movies and series episodes** (streamed or downloaded), the player's **Subt
   Auto‑play · Check for update) flip the most‑used options without opening a sub‑menu.
 - 🧭 **Menu layout** — **Profiles** is the first row; **Live preview / Preview audio** are under
   **Playback**; **App startup** is under **App**; the **Home screen** page is under Content.
-- 🔀 **CH+- Key Paging** (Content) — page the category & item lists in Live/Movies/Series with the remote's
-  **CH+ / CH−** keys. Separate skip counts per direction (typed or ±‑stepped), long‑press jumps to
-  first/last, with an advisory warning above 50. Turn it off here if your remote maps CH keys elsewhere.
+- 🔀 **CH+- Key Paging** (Content) — page the category & item lists in Live/Movies/Series (and the
+  category list in **Customize Categories & Items**) with the remote's **CH+ / CH−** keys. Separate skip
+  counts per direction (typed or ±‑stepped), long‑press jumps to first/last, with an advisory warning
+  above 50. Turn it off here if your remote maps CH keys elsewhere.
 - 🚀 **App startup** — where each profile opens: **Home**, **Last channel** (auto‑plays the channel you last
   watched), or **Live · Favorites** (lands you right inside your favourites list).
 - 🌈 **HDR** — use HDR output when the video and TV support it. Turn on for HDR/Dolby Vision content.
 - 🧩 **Hardware decoder** (Video Player Settings) — hardware decoding is on for smooth 4K; switch to software
   only if a specific codec misbehaves.
+- 📡 **Live latency** (Video Player Settings) — how close to the live edge Live TV plays, trading latency
+  against stability: **Low latency**, **Balanced** (default), **Stable**, or a **Custom** buffer in seconds.
+  It applies on the next channel open, to live streams only, on both engines. **Balanced** changes nothing
+  (so it can't regress a working stream); picking **Low latency** or a below‑Balanced custom value warns
+  first that a smaller buffer can stutter on weaker connections.
+- 🪟 **Mini‑player** (Settings → Playback) — set the docked live‑PiP window's **size** (percentage of screen
+  width) and **screen position** (four corners plus top/bottom centre). Both are also adjustable **on the
+  fly** from the mini‑player's own resize / move controls, and the window scales with your TV size and UI zoom.
 - 🎬 **Movies & Series player** (Video Player Settings) — which engine plays movies/episodes first:
   **mpv** (default — widest format support incl. DTS/TrueHD audio, plus the A/V sync fix) or
   **ExoPlayer** (try it **only if movies/episodes won't start** on your device — it can't decode
@@ -478,7 +545,8 @@ For **movies and series episodes** (streamed or downloaded), the player's **Subt
   profiles** to include — the file contains only the selected profiles and their data. Including a
   **PIN-locked profile** that isn't your current one requires entering its PIN; without the PIN it
   simply stays out of the backup. Then choose the data sections as before. On export you can set a **backup password** to encrypt saved
-  passwords (source & proxy, plus your own TMDB API key if set); without one, passwords are left out of
+  passwords (source & proxy, plus your own TMDB API key and each profile's **OpenSubtitles login** if
+  set); without one, those secrets are left out of
   the file. Restoring an encrypted
   backup asks for that password — enter it to bring passwords back, or **Skip** to restore everything
   else and re‑enter passwords later. **Restore merges — it never deletes your existing profiles or
@@ -488,7 +556,11 @@ For **movies and series episodes** (streamed or downloaded), the player's **Subt
   your **default source**, any **compatibility‑mode / per‑item engine pins** (Live and Movies/Series),
   your **custom TMDB names** (long‑press → Custom TMDB name) and recent searches,
   so a restored setup behaves exactly like the original. Older backup files still restore fine — anything
-  they don't contain just keeps its default.
+  they don't contain just keeps its default. **Move a backup between TVs over Wi‑Fi:** choose **Restore
+  from another device** (also offered in the setup wizard) to show a PIN + QR — a phone or laptop on the
+  same network uploads a backup file straight to the TV, which then runs the normal restore. **Send to
+  another device** does the reverse, serving the exported backup for a remote device to download. No USB
+  stick or cloud needed; the local USB/file flows still work as before.
 - 🧹 **Clear watch history** — wipe a profile's recently‑watched / continue rows.
 - 📥 **Downloads** — download movies/episodes for offline play; pick the **Download folder** (app storage or
   external). To browse outside app storage, choose **Grant full storage access** in the folder picker — it

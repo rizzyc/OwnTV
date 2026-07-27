@@ -59,6 +59,9 @@ class LivePreviewEngine(
     @Volatile private var measuredStatsEnabled = true
     private val settingsFlow = settings.measuredStreamStats
     private val settingsScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
+    // Live latency (#72): target live-edge offset in seconds; null = engine default (Balanced). Applied
+    // as a MediaItem.LiveConfiguration on the next channel open.
+    @Volatile private var liveBufferSecs: Int? = null
     enum class State { IDLE, LOADING, PLAYING, ERROR }
 
     init { LiveDiagnosticsLog.init(context) }
@@ -151,6 +154,7 @@ class LivePreviewEngine(
         // Keep the escape-hatch flag current; turning it off stops any in-flight measuring immediately.
         settingsFlow.onEach { measuredStatsEnabled = it; if (!it) throughputTracker.setEnabled(false) }
             .launchIn(settingsScope)
+        settings.liveBufferSeconds.onEach { liveBufferSecs = it }.launchIn(settingsScope)
     }
     private val analytics = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
         override fun onVideoCodecError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, videoCodecError: Exception) {
@@ -362,7 +366,7 @@ class LivePreviewEngine(
                 // Audio-plays-no-video: a video track exists but has never rendered a single frame, even
                 // though we're not in the total-freeze case above (position/audio clock IS advancing). Only
                 // fires once per load so the VM's one-shot mpv fallback isn't retriggered after it acts.
-                if (!noVideoTriggered && hasVideo && !everRendered && now - readySinceMs >= NO_VIDEO_TIMEOUT_MS) {
+                if (!_audioOnly.value && !noVideoTriggered && hasVideo && !everRendered && now - readySinceMs >= NO_VIDEO_TIMEOUT_MS) {
                     noVideoTriggered = true
                     LiveDiagnosticsLog.event("progressWatchdog: no video frame after ${now - readySinceMs}ms (pos=$pos advancing, video track present)")
                     _noVideoDetected.value = true
@@ -377,7 +381,10 @@ class LivePreviewEngine(
                 }
                 // Picture frozen but the live clock still advances (position moving) — only the rendered-frame
                 // count can see this. Guarded by everRendered so a non-functional frame hook can't false-fire.
-                val framesStuck = everRendered && hasVideo && frames == lastFrameCount
+                // In Audio Mode the surface is intentionally detached, so no frames render and the count
+                // sits still — that's expected, not a frozen picture. Skip the frame-based freeze check;
+                // the position/no-progress backstop above still catches a genuinely dead feed.
+                val framesStuck = !_audioOnly.value && everRendered && hasVideo && frames == lastFrameCount
                 lastFrameCount = frames
                 if (framesStuck) {
                     if (++frozenChecks >= FROZEN_LIMIT) {
@@ -704,6 +711,20 @@ class LivePreviewEngine(
         }
     }
 
+    // --- Audio Mode (Audio Mode plan §5): keep audio playing, release the video surface ---
+    private val _audioOnly = MutableStateFlow(false)
+    override val audioOnly: StateFlow<Boolean> = _audioOnly.asStateFlow()
+    override fun enterAudioOnly() {
+        if (_audioOnly.value) return
+        _audioOnly.value = true
+        player?.clearVideoSurface() // audio keeps playing without a surface; [surface] kept for return
+    }
+    override fun exitAudioOnly() {
+        if (!_audioOnly.value) return
+        _audioOnly.value = false
+        surface?.let { player?.setVideoSurface(it) }
+    }
+
     // --- PlaybackEngine controls (full-screen HUD) ---
     override fun togglePlayPause() {
         val p = player ?: return
@@ -846,7 +867,13 @@ class LivePreviewEngine(
     /** HLS → caption-aware factory; everything else (raw MPEG-TS, etc.) → default. */
     private fun mediaSourceFor(url: String): MediaSource {
         httpDataSourceFor(currentUa) // ensure factories match current UA
-        val item = MediaItem.fromUri(url)
+        // Live latency (#72): a target live-edge offset for live streams (HLS/DASH). Ignored by
+        // progressive/raw-TS sources, so it can only help where it applies.
+        val item = MediaItem.Builder().setUri(url).apply {
+            liveBufferSecs?.let {
+                setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(it * 1000L).build())
+            }
+        }.build()
         val uri = item.localConfiguration?.uri ?: return cachedDefaultFactory!!.createMediaSource(item)
         return if (Util.inferContentType(uri) == C.CONTENT_TYPE_HLS) cachedHlsCcFactory!!.createMediaSource(item)
         else cachedDefaultFactory!!.createMediaSource(item)

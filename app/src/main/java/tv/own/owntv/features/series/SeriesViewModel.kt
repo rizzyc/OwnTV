@@ -95,7 +95,7 @@ class SeriesViewModel(
     // Observe the active profile's sources reactively so adding/removing a playlist refreshes Series
     // immediately (was read once at startup, so a new playlist showed nothing until app restart).
     private val ctx: StateFlow<Ctx> = activeProfileSources(settings, sourceDao)
-        .map { aps -> Ctx(aps.profileId, aps.sourceIds) }
+        .map { aps -> Ctx(aps.profileId, aps.seriesSourceIds) }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, Ctx(-1L, emptyList()))
 
@@ -215,6 +215,11 @@ class SeriesViewModel(
     private val _openedSeries = MutableStateFlow<SeriesEntity?>(null)
     val openedSeries: StateFlow<SeriesEntity?> = _openedSeries.asStateFlow()
 
+    // The series whose episode queue is currently playing — drives the player HUD's favorite toggle
+    // (distinct from _openedSeries, which tracks the browse/detail selection).
+    private val _playingSeries = MutableStateFlow<SeriesEntity?>(null)
+    val playingSeries: StateFlow<SeriesEntity?> = _playingSeries.asStateFlow()
+
     // --- Download status for poster-panel strips (display-only) ---
 
     /** Active episode-download rows keyed by episode id — for the focused-episode strip. */
@@ -326,7 +331,7 @@ class SeriesViewModel(
                 // A–Z also sorts the category folders; manually moved categories stay pinned first.
                 val folders = cats.applyCustomizations(cust, alphaRest = sort == SettingsRepository.SortMode.ALPHA)
                 defaultRail + folders.map { (cat, name) ->
-                    LiveRailItem(LiveKey.Folder(cat.id), name.take(3).uppercase(), name)
+                    LiveRailItem(LiveKey.Folder(cat.id), name)
                 }
             }
         }
@@ -624,6 +629,7 @@ class SeriesViewModel(
 
     fun playEpisodeQueue(show: SeriesEntity, queue: List<EpisodeEntity>, episode: EpisodeEntity, startPositionMs: Long = 0) {
         _openedSeries.value = show
+        _playingSeries.value = show
         _lastPlayedEpisodeId.value = episode.id
         viewModelScope.launch {
             val pid = currentProfileId()
@@ -880,9 +886,9 @@ class SeriesViewModel(
     private companion object {
         const val TAG = "OwnTVHome"
         val defaultRail = listOf(
-            LiveRailItem(LiveKey.Favorites, "FAV", "Favorites", OwnTVIcon.STAR),
-            LiveRailItem(LiveKey.History, "HIS", "History", OwnTVIcon.HISTORY),
-            LiveRailItem(LiveKey.All, "ALL", "All Series"),
+            LiveRailItem(LiveKey.Favorites, "Favorites", OwnTVIcon.STAR),
+            LiveRailItem(LiveKey.History, "History", OwnTVIcon.HISTORY),
+            LiveRailItem(LiveKey.All, "All Series"),
         )
     }
 }

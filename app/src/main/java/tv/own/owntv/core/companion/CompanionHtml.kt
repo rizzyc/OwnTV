@@ -131,18 +131,14 @@ internal object CompanionHtml {
               </div>
               <label>User-Agent <input name="userAgent" placeholder="Optional"></label>
               <label>EPG URL <input name="epgUrl" placeholder="Optional"></label>
-              <!-- Hidden "false" pairs so an unchecked box still submits a value (checkboxes post
-                   nothing when off); the checkbox, posted after, overrides to true when checked. -->
-              <input type="hidden" name="syncLive" value="false">
-              <input type="hidden" name="syncMovies" value="false">
-              <input type="hidden" name="syncSeries" value="false">
-              <input type="hidden" name="isDefault" value="false">
-              <div class="checks">
-                <label class="check"><input type="checkbox" name="syncLive" value="true" checked> Live TV</label>
-                <label class="check"><input type="checkbox" name="syncMovies" value="true" checked> Movies</label>
-                <label class="check"><input type="checkbox" name="syncSeries" value="true" checked> Series</label>
-                <label class="check"><input type="checkbox" name="isDefault" value="true"> Default playlist</label>
+              <p class="hint">What to sync — Now imports first, Later syncs in the background, Off is never fetched.</p>
+              <div class="grid">
+                ${scopeSelect("syncLive", "Live TV")}
+                ${scopeSelect("syncMovies", "Movies")}
+                ${scopeSelect("syncSeries", "Series")}
               </div>
+              <input type="hidden" name="isDefault" value="false">
+              <label class="check"><input type="checkbox" name="isDefault" value="true"> Default playlist</label>
               <button class="go" type="submit">Send to TV</button>
             </form>
 
@@ -169,6 +165,12 @@ internal object CompanionHtml {
               <label>Portal URL <input name="portalUrl" placeholder="http://host:port/c/" required></label>
               <label>MAC address <input name="mac" placeholder="00:1A:79:AA:BB:CC" required></label>
               <label>User-Agent <input name="userAgent" placeholder="Optional"></label>
+              <p class="hint">What to sync — Live defaults to Now; Movies/Series default to Later (Stalker VOD is slow).</p>
+              <div class="grid">
+                ${scopeSelect("syncLive", "Live TV", selected = "now")}
+                ${scopeSelect("syncMovies", "Movies", selected = "later")}
+                ${scopeSelect("syncSeries", "Series", selected = "later")}
+              </div>
               <input type="hidden" name="isDefault" value="false">
               <label class="check"><input type="checkbox" name="isDefault" value="true"> Default playlist</label>
               <button class="go" type="submit">Send to TV</button>
@@ -207,6 +209,129 @@ internal object CompanionHtml {
         )
     }
 
+    /** Backup upload page — pick an OwnTV backup JSON and send its contents to the TV. [pin] authenticates the POST. */
+    fun backupUploadPage(pin: String): String = page(
+        "OwnTV — Restore backup",
+        """
+          <div class="card">
+            <h1>Restore a backup</h1>
+            <p>Choose an OwnTV backup file (<code>.json</code>) and press Send. It is transferred to the
+               TV — pick up the remote and choose what to restore there.</p>
+            <form id="f" onsubmit="return false">
+              <label>Backup file
+                <input id="file" type="file" accept=".json,application/json" required>
+              </label>
+              <button class="go" id="send" type="submit">Send to TV</button>
+            </form>
+            <p id="status" class="hint"></p>
+          </div>
+          <script>
+            var f=document.getElementById('file'), b=document.getElementById('send'),
+                s=document.getElementById('status');
+            document.getElementById('f').addEventListener('submit',function(){
+              var file=f.files&&f.files[0];
+              if(!file){s.textContent='Please choose a backup file first.';return false;}
+              b.disabled=true; s.textContent='Sending…';
+              var r=new FileReader();
+              r.onload=function(){
+                fetch('/backup?pin=$pin',{method:'POST',headers:{'Content-Type':'application/json'},body:r.result})
+                  .then(function(res){
+                    if(res.ok){document.open();res.text().then(function(t){document.write(t);document.close();});}
+                    else{b.disabled=false; s.textContent='Upload failed ('+res.status+'). Check the PIN and try again.';}
+                  })
+                  .catch(function(){b.disabled=false; s.textContent='Could not reach the TV. Stay on the same Wi-Fi and try again.';});
+              };
+              r.onerror=function(){b.disabled=false; s.textContent='Could not read that file.';};
+              r.readAsText(file);
+              return false;
+            });
+          </script>
+        """.trimIndent(),
+    )
+
+    /**
+     * Background-image upload page (IMAGE_UPLOAD mode). The image is read as a base64 data-URL and
+     * POSTed as text to `/background` — reusing the server's text body path keeps binary handling out
+     * of the socket code; the TV decodes the base64 back to bytes. [pin] authenticates the POST.
+     */
+    fun imageUploadPage(pin: String): String = page(
+        "OwnTV — Background image",
+        """
+          <div class="card">
+            <h1>Send a background image</h1>
+            <p>Choose a photo (JPG, PNG or WebP) and press Send. It becomes the background picture
+               behind the TV interface.</p>
+            <form id="f" onsubmit="return false">
+              <label>Image file
+                <input id="file" type="file" accept="image/*" required>
+              </label>
+              <button class="go" id="send" type="submit">Send to TV</button>
+            </form>
+            <p id="status" class="hint"></p>
+          </div>
+          <script>
+            var f=document.getElementById('file'), b=document.getElementById('send'),
+                s=document.getElementById('status');
+            document.getElementById('f').addEventListener('submit',function(){
+              var file=f.files&&f.files[0];
+              if(!file){s.textContent='Please choose an image first.';return false;}
+              if(file.size>25*1024*1024){s.textContent='That image is too large (max 25 MB).';return false;}
+              b.disabled=true; s.textContent='Sending…';
+              var r=new FileReader();
+              r.onload=function(){
+                fetch('/background?pin=$pin',{method:'POST',headers:{'Content-Type':'text/plain'},body:r.result})
+                  .then(function(res){
+                    if(res.ok){document.open();res.text().then(function(t){document.write(t);document.close();});}
+                    else{b.disabled=false; s.textContent='Upload failed ('+res.status+'). Check the PIN and try again.';}
+                  })
+                  .catch(function(){b.disabled=false; s.textContent='Could not reach the TV. Stay on the same Wi-Fi and try again.';});
+              };
+              r.onerror=function(){b.disabled=false; s.textContent='Could not read that file.';};
+              r.readAsDataURL(file);
+              return false;
+            });
+          </script>
+        """.trimIndent(),
+    )
+
+    /** Confirmation after a background-image upload — it is now applied on the TV. */
+    fun imageSentPage(pin: String): String = page(
+        "OwnTV — Sent",
+        """
+          <div class="card">
+            <h1>Sent to your TV ✓</h1>
+            <p>Your image is now the TV background.</p>
+            <p><a href="/?pin=$pin">Send a different image</a></p>
+          </div>
+        """.trimIndent(),
+    )
+
+    /** Confirmation after a backup upload — the file is now waiting on the TV. */
+    fun backupSentPage(pin: String): String = page(
+        "OwnTV — Sent",
+        """
+          <div class="card">
+            <h1>Sent to your TV ✓</h1>
+            <p>Your backup is now on the TV. Pick up the remote and choose which parts to restore.</p>
+            <p><a href="/?pin=$pin">Send a different file</a></p>
+          </div>
+        """.trimIndent(),
+    )
+
+    /** Backup download page — fetch the backup JSON the TV just exported. [pin] authenticates the download. */
+    fun backupDownloadPage(pin: String): String = page(
+        "OwnTV — Download backup",
+        """
+          <div class="card">
+            <h1>Download your backup</h1>
+            <p>Your TV has prepared an OwnTV backup file. Tap the button to save it to this device
+               (<code>owntv-backup.json</code>). Keep it somewhere safe — you can restore from it later.</p>
+            <a class="go" href="/backup.json?pin=$pin" download="owntv-backup.json"
+               style="display:block;text-align:center;text-decoration:none">Download backup</a>
+          </div>
+        """.trimIndent(),
+    )
+
     private fun autoRefreshSelect(): String = """
         <label>Auto refresh
           <select name="autoRefresh">
@@ -219,6 +344,20 @@ internal object CompanionHtml {
           </select>
         </label>
     """.trimIndent()
+
+    private fun scopeSelect(name: String, label: String, selected: String = "now"): String {
+        fun opt(value: String, text: String) =
+            """<option value="$value"${if (value == selected) " selected" else ""}>$text</option>"""
+        return """
+            <label>$label
+              <select name="$name">
+                ${opt("now", "Now")}
+                ${opt("later", "Later")}
+                ${opt("off", "Off")}
+              </select>
+            </label>
+        """.trimIndent()
+    }
 
     private fun String.escapeHtml(): String =
         replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")

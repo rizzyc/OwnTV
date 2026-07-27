@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import tv.own.owntv.features.home.HomeConfig
@@ -76,6 +77,13 @@ object ChNavLimits {
  */
 class SettingsRepository(private val context: Context) {
 
+    // Liquid Glass defaults: OFF (empty scope) — the glass look is strictly opt-in, the app looks
+    // unchanged until the user enables it in Settings → Glass Effect. Alpha/blur defaults are the
+    // "nice preset" applied once glass is turned on.
+    private val GLASS_SCOPE_DEFAULT_BITS: Int = 0
+    private val GLASS_ALPHA_DEFAULT_PCT: Int = 75
+    private val GLASS_BLUR_DEFAULT_PCT: Int = 80
+
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val UI_ZOOM_PCT = intPreferencesKey("ui_zoom_percent")
@@ -94,6 +102,12 @@ class SettingsRepository(private val context: Context) {
         val REFRESH_MIGRATED = booleanPreferencesKey("refresh_migration_done")
         val LIVE_PREVIEW = booleanPreferencesKey("live_preview")
         val LIVE_PREVIEW_AUDIO = booleanPreferencesKey("live_preview_audio")
+        // Docked mini-player: size (% of screen width) and screen corner/edge.
+        val MINI_PLAYER_SIZE_PCT = intPreferencesKey("mini_player_size_pct")
+        val MINI_PLAYER_POSITION = stringPreferencesKey("mini_player_position")
+        // Live TV latency: preset name + the custom seconds used when the preset is CUSTOM.
+        val LIVE_LATENCY_MODE = stringPreferencesKey("live_latency_mode")
+        val LIVE_LATENCY_CUSTOM_SECS = intPreferencesKey("live_latency_custom_secs")
         val HDR_ENABLED = booleanPreferencesKey("hdr_enabled")
         val ANDROID_TV_HOME = booleanPreferencesKey("android_tv_home")
         // Video Player Settings
@@ -150,6 +164,16 @@ class SettingsRepository(private val context: Context) {
         val CH_NAV_ENABLED = booleanPreferencesKey("ch_nav_enabled")
         val CH_NAV_UP_SKIP = intPreferencesKey("ch_nav_up_skip")
         val CH_NAV_DOWN_SKIP = intPreferencesKey("ch_nav_down_skip")
+        // Background image (Liquid Glass). bg_image_path holds the absolute path of the image we
+        // COPIED into app-private storage (so a USB unplug or source-folder delete never blanks it);
+        // blank = no background (feature off, panels stay solid). glass_scope is the bitmask of which
+        // surfaces go translucent (GlassConfig.fromBitmask); glass_alpha is the fill alpha in 0..100;
+        // glass_blur is the backdrop frost strength in 0..100 (Phase 4 — real backdrop blur; 0 keeps
+        // the older Tier-1 translucency-only look).
+        val BG_IMAGE_PATH = stringPreferencesKey("bg_image_path")
+        val GLASS_SCOPE = intPreferencesKey("glass_scope")
+        val GLASS_ALPHA = intPreferencesKey("glass_alpha")
+        val GLASS_BLUR = intPreferencesKey("glass_blur")
     }
 
     // --- Live TV: remember the last focused channel so reopening lands focus back on it ---
@@ -169,8 +193,9 @@ class SettingsRepository(private val context: Context) {
     }
 
     // --- Customize Categories & Items: optional per-profile PIN lock on the screen (so hidden items can't
-    //     be unhidden by someone else). Deliberately NOT exported in backups — a lock code shouldn't
-    //     travel in a readable backup file, and a restored backup shouldn't lock anyone out. ---
+    //     be unhidden by someone else). Exported/imported in backups as a salted SHA-256 hash (see
+    //     exportCustomizePins / importCustomizePins → BackupManager `customizePins`), so the PIN value
+    //     itself never travels in a readable form. ---
     fun customizePin(profileId: Long): Flow<String?> = context.dataStore.data.map { prefs ->
         prefs[stringPreferencesKey("customize_pin_$profileId")]?.takeIf { it.isNotBlank() }
     }
@@ -181,6 +206,16 @@ class SettingsRepository(private val context: Context) {
             val k = stringPreferencesKey("customize_pin_$profileId")
             if (pin.isNullOrBlank()) prefs.remove(k) else prefs[k] = Pin.hash(pin.trim())
         }
+    }
+
+    /** Whether a category the provider adds on a later resync is hidden automatically. Same across
+     *  Live/Movies/Series for a profile — there's no reason to want it to differ by section. */
+    fun hideNewCategoriesDefault(profileId: Long): Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[booleanPreferencesKey("hide_new_categories_$profileId")] ?: false
+    }
+
+    suspend fun setHideNewCategoriesDefault(profileId: Long, hidden: Boolean) {
+        context.dataStore.edit { it[booleanPreferencesKey("hide_new_categories_$profileId")] = hidden }
     }
 
     // --- Home: per-profile row order / visibility / hero filters. ---
@@ -698,6 +733,47 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.UI_ZOOM_PCT] = UiZoom.clamp(percent) }
     }
 
+    /** Docked mini-player size as a percentage of screen width (clamped to the allowed range). */
+    val miniPlayerSizePct: Flow<Int> = context.dataStore.data.map { prefs ->
+        tv.own.owntv.player.MiniPlayerSize.clamp(prefs[Keys.MINI_PLAYER_SIZE_PCT] ?: tv.own.owntv.player.MiniPlayerSize.DEFAULT)
+    }
+
+    suspend fun setMiniPlayerSizePct(percent: Int) {
+        context.dataStore.edit { it[Keys.MINI_PLAYER_SIZE_PCT] = tv.own.owntv.player.MiniPlayerSize.clamp(percent) }
+    }
+
+    /** Docked mini-player screen position (a [tv.own.owntv.player.MiniPlayerPosition] name). */
+    val miniPlayerPosition: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.MINI_PLAYER_POSITION] ?: tv.own.owntv.player.MiniPlayerPosition.DEFAULT.name
+    }
+
+    suspend fun setMiniPlayerPosition(name: String) {
+        context.dataStore.edit { it[Keys.MINI_PLAYER_POSITION] = name }
+    }
+
+    /** Live TV latency preset (a [LiveLatency] name). */
+    val liveLatencyMode: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIVE_LATENCY_MODE] ?: LiveLatency.DEFAULT.name
+    }
+
+    suspend fun setLiveLatencyMode(name: String) {
+        context.dataStore.edit { it[Keys.LIVE_LATENCY_MODE] = name }
+    }
+
+    /** Custom live buffer seconds, used when the preset is [LiveLatency.CUSTOM]. */
+    val liveLatencyCustomSecs: Flow<Int> = context.dataStore.data.map { prefs ->
+        LiveBuffer.clampCustom(prefs[Keys.LIVE_LATENCY_CUSTOM_SECS] ?: LiveBuffer.CUSTOM_DEFAULT)
+    }
+
+    suspend fun setLiveLatencyCustomSecs(secs: Int) {
+        context.dataStore.edit { it[Keys.LIVE_LATENCY_CUSTOM_SECS] = LiveBuffer.clampCustom(secs) }
+    }
+
+    /** Effective live buffer in seconds the engines apply (null = keep engine defaults, i.e. Balanced). */
+    val liveBufferSeconds: Flow<Int?> = combine(liveLatencyMode, liveLatencyCustomSecs) { mode, custom ->
+        LiveBuffer.effectiveSeconds(LiveLatency.fromName(mode), custom)
+    }
+
     val accent: Flow<AccentColor> = context.dataStore.data.map { prefs ->
         prefs[Keys.ACCENT]?.let { runCatching { AccentColor.valueOf(it) }.getOrNull() }
             ?: AccentColor.TEAL
@@ -716,6 +792,38 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCustomAccent(hex: String) {
         context.dataStore.edit { it[Keys.ACCENT_CUSTOM] = hex.trim() }
+    }
+
+    // --- Liquid Glass: background image + which surfaces go translucent + how translucent ---
+    /** Absolute path to the user's background image (copied into app-private storage); blank = off. */
+    val bgImagePath: Flow<String> = context.dataStore.data.map { it[Keys.BG_IMAGE_PATH] ?: "" }
+
+    /** Glass scope as a [GlassConfig] bitfield. Empty scope = feature off. */
+    val glassConfig: Flow<tv.own.owntv.ui.theme.GlassConfig> = context.dataStore.data.map { p ->
+        val bits = p[Keys.GLASS_SCOPE] ?: GLASS_SCOPE_DEFAULT_BITS
+        val alphaPct = p[Keys.GLASS_ALPHA] ?: GLASS_ALPHA_DEFAULT_PCT
+        val blurPct = p[Keys.GLASS_BLUR] ?: GLASS_BLUR_DEFAULT_PCT
+        tv.own.owntv.ui.theme.GlassConfig.fromBitmask(bits, alpha = alphaPct / 100f, blurStrength = blurPct / 100f)
+    }
+
+    /** Persist the background image path. Pass "" to clear (turn glass off). */
+    suspend fun setBgImagePath(path: String) {
+        context.dataStore.edit { it[Keys.BG_IMAGE_PATH] = path.trim() }
+    }
+
+    /** Persist the glass scope bitfield (see [tv.own.owntv.ui.theme.GlassConfig.toBitmask]). */
+    suspend fun setGlassScopeBitmask(bits: Int) {
+        context.dataStore.edit { it[Keys.GLASS_SCOPE] = bits }
+    }
+
+    /** Persist glass alpha as an integer 0..100. */
+    suspend fun setGlassAlphaPercent(pct: Int) {
+        context.dataStore.edit { it[Keys.GLASS_ALPHA] = pct.coerceIn(0, 100) }
+    }
+
+    /** Persist the backdrop blur ("frost") strength as an integer 0..100. 0 = Tier-1 translucency only. */
+    suspend fun setGlassBlurPercent(pct: Int) {
+        context.dataStore.edit { it[Keys.GLASS_BLUR] = pct.coerceIn(0, 100) }
     }
 
     /** Avatar for the current (placeholder) profile until real profiles arrive in the wizard. */
@@ -785,12 +893,20 @@ class SettingsRepository(private val context: Context) {
         Keys.DOWNLOAD_ROOT,
         // Nav menu mode rides with settings backup so a reinstall keeps the user's DYNAMIC/STATIC choice.
         Keys.NAV_MENU_MODE,
+        // Docked mini-player position rides with settings backup (size is an int key, see backupIntKeys).
+        Keys.MINI_PLAYER_POSITION,
+        // Live TV latency preset (custom seconds is an int key, see backupIntKeys).
+        Keys.LIVE_LATENCY_MODE,
+        // Liquid Glass: the background image path + scope/alpha so a reinstall keeps the look.
+        // NOTE: only the path string travels — the image bytes live in app-private storage which is
+        // wiped on uninstall, so on a new device a stale path is ignored gracefully (falls back to none).
+        Keys.BG_IMAGE_PATH,
     )
     private val backupStringSetKeys = listOf(
         // The STATIC-mode hidden set rides with backup so a reinstall keeps the user's hidden icons.
         Keys.NAV_MENU_HIDDEN,
     )
-    private val backupIntKeys = listOf(Keys.UI_ZOOM_PCT, Keys.AUDIO_DELAY_MS, Keys.CATCHUP_OFFSET_MIN, Keys.PROXY_PORT, Keys.CH_NAV_UP_SKIP, Keys.CH_NAV_DOWN_SKIP)
+    private val backupIntKeys = listOf(Keys.UI_ZOOM_PCT, Keys.AUDIO_DELAY_MS, Keys.CATCHUP_OFFSET_MIN, Keys.PROXY_PORT, Keys.CH_NAV_UP_SKIP, Keys.CH_NAV_DOWN_SKIP, Keys.MINI_PLAYER_SIZE_PCT, Keys.LIVE_LATENCY_CUSTOM_SECS, Keys.GLASS_SCOPE, Keys.GLASS_ALPHA, Keys.GLASS_BLUR)
     private val backupBoolKeys = listOf(
         Keys.LIVE_PREVIEW, Keys.LIVE_PREVIEW_AUDIO, Keys.HDR_ENABLED, Keys.ANDROID_TV_HOME, Keys.HW_DECODING,
         Keys.VOD_PREFER_EXO, Keys.MEASURED_STREAM_STATS, Keys.EXTERNAL_PLAYER, Keys.UPDATE_CHECK_ON_START, Keys.SURROUND_SOUND, Keys.AUTO_PLAY_NEXT, Keys.PROXY_ENABLED,
@@ -905,6 +1021,31 @@ class SettingsRepository(private val context: Context) {
                 if (pid !in existingProfileIds) return@forEach
                 val blob = o.optJSONObject(key) ?: return@forEach
                 prefs[homeConfigKey(pid)] = blob.toString()
+            }
+        }
+    }
+
+    // --- Backup: per-profile "hide new categories" preference (dynamic "hide_new_categories_<id>" keys) ---
+
+    /** Exports all per-profile "hide new categories" preferences as { "<profileId>": true/false }. */
+    suspend fun exportHideNewCategories(): org.json.JSONObject {
+        val prefix = "hide_new_categories_"
+        val out = org.json.JSONObject()
+        context.dataStore.data.first().asMap().forEach { (k, v) ->
+            if (k.name.startsWith(prefix) && v is Boolean) {
+                out.put(k.name.removePrefix(prefix), v)
+            }
+        }
+        return out
+    }
+
+    /** Restores the preference only for profile ids in [existingProfileIds] (others are dropped safely). */
+    suspend fun importHideNewCategories(o: org.json.JSONObject, existingProfileIds: Set<Long>) {
+        context.dataStore.edit { prefs ->
+            o.keys().forEach { key ->
+                val pid = key.toLongOrNull() ?: return@forEach
+                if (pid !in existingProfileIds) return@forEach
+                prefs[booleanPreferencesKey("hide_new_categories_$pid")] = o.getBoolean(key)
             }
         }
     }

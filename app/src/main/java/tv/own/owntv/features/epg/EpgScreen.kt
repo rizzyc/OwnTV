@@ -68,6 +68,7 @@ import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.database.entity.EpgProgrammeEntity
 import tv.own.owntv.features.settings.data.SettingsRepository
 import tv.own.owntv.ui.components.longPressMenuGuard
+import tv.own.owntv.ui.components.ChannelGenre
 import tv.own.owntv.ui.components.ErrorState
 import tv.own.owntv.ui.components.FocusableSurface
 import tv.own.owntv.ui.components.OwnTVButton
@@ -77,6 +78,7 @@ import tv.own.owntv.ui.components.ContentPanelFill
 import tv.own.owntv.ui.components.roundedPanel
 import tv.own.owntv.ui.components.OwnTVSpinner
 import tv.own.owntv.ui.components.SearchBar
+import tv.own.owntv.ui.components.trapAllFocusExit
 import tv.own.owntv.ui.components.trapVerticalFocusExit
 import tv.own.owntv.ui.components.dialogPanel
 import tv.own.owntv.features.epg.GuideGridDefaults
@@ -84,6 +86,7 @@ import tv.own.owntv.features.epg.ProgrammeDetailDialog
 import tv.own.owntv.features.epg.ProgrammeStripCanvas
 import tv.own.owntv.ui.format.rememberSystemTimeFormatter
 import tv.own.owntv.ui.theme.Dimens
+import tv.own.owntv.ui.theme.GlassSurface
 import tv.own.owntv.ui.theme.OwnTVTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -254,7 +257,7 @@ fun EpgScreen(
     ) {
         // Header: back + title + date + refresh
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FocusableSurface(onClick = onBack, modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp), contentAlignment = Alignment.Center) { _ ->
+            FocusableSurface(onClick = onBack, modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp), contentAlignment = Alignment.Center, surface = GlassSurface.CARDS) { _ ->
                 OwnTVIcon(OwnTVIcon.BACK, tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
             Text("TV Guide", style = MaterialTheme.typography.headlineLarge, color = colors.onSurface)
@@ -304,7 +307,7 @@ fun EpgScreen(
         matchSummary?.let { summary ->
             if (review.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                FocusableSurface(onClick = vm::clearReview, shape = RoundedCornerShape(10.dp), unfocusedContainerColor = colors.surfaceContainerHigh, contentAlignment = Alignment.CenterStart) { _ ->
+                FocusableSurface(onClick = vm::clearReview, shape = RoundedCornerShape(10.dp), unfocusedContainerColor = colors.surfaceContainerHigh, contentAlignment = Alignment.CenterStart, surface = GlassSurface.CARDS) { _ ->
                     Text(summary, style = MaterialTheme.typography.labelLarge, color = colors.primary, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
             }
@@ -379,7 +382,7 @@ fun EpgScreen(
                             onExitToChannels = { inCellMode = false },
                             onMoveCursor = { cursorTime = it },
                             onStripFocused = { focusedChannel = channel },
-                            categoryColor = guideCategories.firstOrNull { it.id == channel.categoryId }?.name?.let { categoryColor(it) },
+                            categoryColor = guideCategories.firstOrNull { it.id == channel.categoryId }?.name?.let { ChannelGenre.dotFor(it) },
                         )
                     }
                 }
@@ -482,7 +485,7 @@ private fun EpgMatchReviewDialog(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)),
         contentAlignment = Alignment.Center,
     ) {
-        Column(Modifier.width(576.dp).clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerHigh).padding(18.dp)) {
+        Column(Modifier.dialogPanel(width = 576.dp, corner = 18.dp, padding = 18.dp)) {
             Text("Review EPG matches", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Spacer(Modifier.height(2.dp))
             Text(
@@ -515,12 +518,14 @@ private fun EpgMatchReviewDialog(
                             shape = RoundedCornerShape(10.dp),
                             unfocusedContainerColor = colors.primaryContainer,
                             contentAlignment = Alignment.Center,
+                            surface = GlassSurface.DIALOGS,
                         ) { _ -> Text("Accept", style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }
                         FocusableSurface(
                             onClick = { onSkip(s) },
                             shape = RoundedCornerShape(10.dp),
                             unfocusedContainerColor = colors.surfaceContainerHigh,
                             contentAlignment = Alignment.Center,
+                            surface = GlassSurface.DIALOGS,
                         ) { _ -> Text("Skip", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }
                     }
                 }
@@ -561,7 +566,7 @@ private fun EpgMatchChooserDialog(
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(60); runCatching { firstFocus.requestFocus() } }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).focusGroup()
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup()
             .longPressMenuGuard(), // long-press OK is still held — don't auto-click the first option
         contentAlignment = Alignment.Center,
     ) {
@@ -640,6 +645,7 @@ private fun GuideChannelRow(
             shape = RoundedCornerShape(10.dp),
             unfocusedContainerColor = colors.surfaceContainerHigh,
             contentAlignment = Alignment.CenterStart,
+            surface = GlassSurface.CARDS,
         ) { focused ->
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp),
@@ -732,22 +738,6 @@ private fun openAtCursor(progs: List<EpgProgrammeEntity>, cursorTime: Long, onOp
 private fun CenterBox(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, content = content)
-    }
-}
-
-/** Best-effort genre colour from a channel category's free-text name — sport→green, news→red, movie→violet,
- *  kid→gold, music→blue, docu→teal. Null when unmatched (no dot rather than a misleading colour). */
-private fun categoryColor(name: String?): Color? {
-    if (name.isNullOrBlank()) return null
-    val n = name.lowercase()
-    return when {
-        n.contains("sport") -> Color(0xFF4CAF50)
-        n.contains("news") -> Color(0xFFEF5350)
-        n.contains("movie") || n.contains("film") || n.contains("cinema") -> Color(0xFFAB47BC)
-        n.contains("kid") || n.contains("child") || n.contains("anim") -> Color(0xFFFFB300)
-        n.contains("music") -> Color(0xFF42A5F5)
-        n.contains("docu") -> Color(0xFF26A69A)
-        else -> null
     }
 }
 

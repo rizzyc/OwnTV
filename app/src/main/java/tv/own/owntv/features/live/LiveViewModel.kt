@@ -75,13 +75,21 @@ sealed interface LiveKey {
     data class Folder(val id: Long) : LiveKey
 }
 
-/** A rail entry. Favorites/History carry an [icon] (rendered instead of the abbreviation). */
+/** A rail entry. Favorites/History carry an [icon] rendered inline before the title. */
 @Immutable
-data class LiveRailItem(val key: LiveKey, val abbr: String, val title: String, val icon: OwnTVIcon? = null)
+data class LiveRailItem(val key: LiveKey, val title: String, val icon: OwnTVIcon? = null)
 
 /** Now-playing + up-next EPG for the focused channel (null entries when the guide is unavailable). */
 @Immutable
-data class EpgNowNext(val now: XtEpgEntry?, val next: XtEpgEntry?, val upcoming: List<XtEpgEntry> = emptyList(), val previous: XtEpgEntry? = null)
+data class EpgNowNext(
+    val now: XtEpgEntry?,
+    val next: XtEpgEntry?,
+    val upcoming: List<XtEpgEntry> = emptyList(),
+    val previous: XtEpgEntry? = null,
+    /** Whole days of stored guide coverage for this channel (latest stop − earliest start).
+     *  Null when unknown/short-EPG only. Drives the "EPG · Nd" hint in the preview metadata. */
+    val coverageDays: Int? = null,
+)
 
 class LiveViewModel(
     private val appContext: Context,
@@ -147,7 +155,7 @@ class LiveViewModel(
         .map { aps ->
             sourceUaMap = aps.sources.associate { it.id to it.userAgent }
             sourceById = aps.sources.associateBy { it.id }
-            Ctx(aps.profileId, aps.sourceIds)
+            Ctx(aps.profileId, aps.liveSourceIds)
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, Ctx(-1L, emptyList()))
@@ -191,6 +199,16 @@ class LiveViewModel(
         .distinctUntilChanged { a, b -> a.first?.id == b.first?.id && a.second == b.second }
         .mapLatest { (ch, _) -> ch?.let { loadEpg(it) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /**
+     * The focused channel's REAL category name — resolved from its `categoryId`, NOT from whatever rail
+     * item the user is currently browsing (Favorites / History / All are browse contexts, not the
+     * channel's actual category). Null when the channel has no category or it can't be resolved.
+     * Drives the category chip + genre-dot in the preview pane's metadata row.
+     */
+    val previewCategoryName: StateFlow<String?> = _previewChannel
+        .mapLatest { ch -> ch?.categoryId?.let { id -> categoryDao.getById(id)?.name } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     /** This profile's hide/rename/reorder customizations for Live TV. */
     private val custom: StateFlow<SectionCustomizations> = ctx
         .flatMapLatest { c ->
@@ -230,7 +248,7 @@ class LiveViewModel(
                 // A–Z also sorts the category folders; manually moved categories stay pinned first.
                 val folders = cats.applyCustomizations(cust, alphaRest = sort == SettingsRepository.SortMode.ALPHA)
                 defaultRail + folders.map { (cat, name) ->
-                    LiveRailItem(LiveKey.Folder(cat.id), abbreviate(name), name)
+                    LiveRailItem(LiveKey.Folder(cat.id), name)
                 }
             }
         }
@@ -508,6 +526,17 @@ class LiveViewModel(
      *  playing (no stop) — just clears the flag so [playPreview] works again. */
     fun onFullscreenExited() {
         _liveOnExo.value = false
+        // With the in-pane preview enabled, the preview pane re-takes the ExoPlayer engine on the next
+        // focus and re-applies the preview mute — so we can leave it running here. But when live preview
+        // is OFF, nothing ever re-takes it, and the engine would keep decoding the (unmuted) channel's
+        // audio in the background after exit. Stop it so leaving fullscreen actually silences the stream.
+        if (!livePreviewEnabled.value) {
+            exoOutcomeJob?.cancel()
+            stalkerPreviewJob?.cancel()
+            stalkerPreviewCmd = null
+            setStalkerReconnect(null)
+            previewEngine.stop()
+        }
     }
 
     fun clearLiveOnExo() {
@@ -893,7 +922,10 @@ class LiveViewModel(
             val nextProg = future.firstOrNull()
             if (nowProg != null || nextProg != null) {
                 val prevProg = epgDao.previousProgramme(epgKey, nowProg?.startMs ?: now)
-                val result = EpgNowNext(nowProg?.toXt(), nextProg?.toXt(), future.drop(1).take(4).map { it.toXt() }, previous = prevProg?.toXt())
+                // Days of stored guide — accurate for bulk-guide channels (the short-EPG API path
+                // leaves this null, since its ~8 entries only span a few hours).
+                val days = runCatching { epgDao.coverageDays(epgKey) }.getOrNull()?.takeIf { it > 0 }
+                val result = EpgNowNext(nowProg?.toXt(), nextProg?.toXt(), future.drop(1).take(4).map { it.toXt() }, previous = prevProg?.toXt(), coverageDays = days)
                 epgCache[ch.id] = CachedEpg(now, result)
                 return@withContext result
             }
@@ -1086,21 +1118,10 @@ class LiveViewModel(
         const val EPG_PICKER_SCAN_LIMIT = 20_000
         const val EPG_PICKER_RESULT_LIMIT = 300
         val defaultRail = listOf(
-            LiveRailItem(LiveKey.Favorites, "FAV", "Favorites", OwnTVIcon.STAR),
-            LiveRailItem(LiveKey.History, "HIS", "History", OwnTVIcon.HISTORY),
-            LiveRailItem(LiveKey.All, "ALL", "All Channels"),
+            LiveRailItem(LiveKey.Favorites, "Favorites", OwnTVIcon.STAR),
+            LiveRailItem(LiveKey.History, "History", OwnTVIcon.HISTORY),
+            LiveRailItem(LiveKey.All, "All Channels"),
         )
         const val CATCHUP_LOOKBACK_CAP_MS = 48L * 60 * 60 * 1000 // bounded by the EPG we retain (~2 days)
-    }
-}
-
-/** Short 2–3 char rail label from a category name. */
-private fun abbreviate(name: String): String {
-    val cleaned = name.filter { it.isLetterOrDigit() || it == ' ' }.trim()
-    val words = cleaned.split(' ').filter { it.isNotBlank() }
-    return when {
-        words.isEmpty() -> "•"
-        words.size == 1 -> words[0].take(3).uppercase()
-        else -> words.take(3).joinToString("") { it.first().uppercase() }
     }
 }

@@ -9,12 +9,54 @@
 > (e.g. `(community PR #40 by @codeVerine)`). Issue numbers that are part of a title (e.g. `(#57)`) are
 > fine; explanatory parentheticals are not. Descriptions belong in CHANGELOG.md, never here.
 
-## v4.1.3 — unreleased
+## v4.1.4 — 2026-07-24
+
+### ✨ New features
+
+- **🧊 Liquid Glass — frosted translucent interface over your own background photo (panels, dialogs, cards, rows, search bars & action buttons)**
+- **⭐ Favorite from the player — add to Favorites without leaving the stream (live, movies & series)**
+- **🗂️ Per-section sync scope — Now / Later / Off for Live, Movies & Series (#74)** (community PR #78)
+- **🎨 Accent color — full HSV picker (hue bar + saturation/brightness square) with live preview**
+- **🎧 Audio Mode — listen with the screen free**
+- **📤 Remote Backup & Restore — move a backup between TVs over Wi-Fi**
+- **📡 Live TV latency control (#72)**
+- **🪟 Configurable mini-player — size & screen position**
+- **🖼️ Live TV preview pane — info-only, genre dots & EPG coverage; no more accidental buttons**
+- **🔄 Sync completion pill — see sync results, queued notifications** (community PR #73 by @pt5pnzghm6-sys)
+- **⚡ Incremental M3U resync — faster, and favorites/history survive resyncs**
+
+### 🐛 Fixes
+
+- **Settings → About shows the updated Telegram group QR code**
+- **Editing a source shows only its own type (no more inactive Xtream/M3U/Stalker chips)**
+- **Custom accent hex codes now render exactly, not a nearby shade**
+- **Accent hex field no longer hidden behind the on-screen keyboard**
+- **Restored backups no longer hide all channels on first sync** (community PR #73 by @pt5pnzghm6-sys)
+- **Concurrent playlist syncs no longer truncate movies / skip series** (community PR #73 by @pt5pnzghm6-sys)
+- **Latency warning popup: focus returns to the Live latency row**
+- **Live preview off: audio no longer keeps playing after you leave a channel**
+- **4K live channels no longer lag/judder on mpv when a provider sends broken timestamps**
+- **Playlists & EPG Sources menus: focus stays inside the list on entry, edit, re-sync, delete**
+- **Settings dialogs: D-pad can no longer escape behind the scrim**
+- **Settings / Video Player lists no longer scroll-animate from the top when a dialog closes**
+- **OpenSubtitles / Network / Metadata settings: focus no longer escapes on entry or state changes**
+- **Profiles / Mini-player / Customize / CH+- paging / Weather: focus returns to the row that opened a dialog**
+- **Long-press menus in Movies / Series / Live / Guide trap D-pad focus**
+- **Downloads: focus moves to the next download when you delete one**
+- **Home & Customize category lists trap vertical D-pad focus**
+- **Category rail: abbreviation badges removed (#75)**
+- **OpenSubtitles sign-in & local-file buttons removed from the subtitle search overlay — sign in from Settings**
+- **Catch-up dialog: D-pad focus no longer escapes the popup; picks up Lora popup styling**
+- **Category rail highlight: sharper 8dp corners (Live / Series / Movies)**
+
+## v4.1.3 — 2026-07-19
 
 ### ✨ New features
 
 - **💬 External subtitles — OpenSubtitles search & local subtitle files**
 - **👥 Profile-based backups — pick profiles to export (PIN-protected), restore now merges without wiping**
+- **🔐 OpenSubtitles logins now ride in encrypted backups (per profile)**
+- **🗂️ Categories grouped by provider + new-category Show/Hide control** (community PR #70 by @pt5pnzghm6-sys)
 - **📱 Add a playlist from your phone (Remote setup)** (core idea from @zarga03, PR #66)
 - **⏱️ EPG guide sync can Run in background during setup**
 - **🔍 Default UI zoom is now 90% for a better out-of-the-box fit**
@@ -28,7 +70,7 @@
 - **📊 Measured fps, bitrate & dropped-frame stats for ExoPlayer** (community PR #67 by @pt5pnzghm6-sys)
 - **📊 Bitrate in the player top-bar chips for all playback**
 - **📊 "Measured stream stats" toggle (Settings → Video Player → Diagnostics)**
-- **🔀 CH+ / CH− keys now page the category & item lists (skip N, long-press for first/last)**
+- **🔀 CH+ / CH− keys now page the category & item lists — incl. Settings → Customize (skip N, long-press for first/last)**
 - **🗂️ One-click full storage access that works on more TVs**
 - **🎨 Compact popup menus in a new serif font**
 

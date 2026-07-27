@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,12 +47,22 @@ import androidx.tv.material3.Text
 import tv.own.owntv.core.model.MediaType
 import tv.own.owntv.core.util.Pin
 import tv.own.owntv.features.profiles.PinDialog
+import tv.own.owntv.features.settings.PickerDialog
+import tv.own.owntv.features.settings.Row2
+import tv.own.owntv.features.settings.SettingsViewModel
+import tv.own.owntv.ui.components.chNavPaging
 import tv.own.owntv.ui.components.FocusableSurface
+import tv.own.owntv.ui.components.jumpLazyListTo
 import tv.own.owntv.ui.components.OwnTVButton
+import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.components.dialogPanel
 import tv.own.owntv.ui.components.OwnTVButtonStyle
 import tv.own.owntv.ui.components.TextInputDialog
 import tv.own.owntv.ui.components.roundedPanel
+import tv.own.owntv.ui.components.trapAllFocusExit
+import tv.own.owntv.ui.components.trapVerticalFocusExit
+import tv.own.owntv.ui.theme.GlassSurface
+import tv.own.owntv.ui.theme.LocalActionSurface
 import tv.own.owntv.ui.theme.OwnTVTheme
 
 /**
@@ -63,10 +77,12 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val section by vm.section.collectAsStateWithLifecycle()
     val rows by vm.rows.collectAsStateWithLifecycle()
     val hiddenChannels by vm.hiddenChannels.collectAsStateWithLifecycle()
+    val hideNewCategories by vm.hideNewCategories.collectAsStateWithLifecycle()
     val rangeAnchorKey by vm.rangeAnchorKey.collectAsStateWithLifecycle()
     val pinLock by vm.pinLock.collectAsStateWithLifecycle()
     val colors = OwnTVTheme.colors
     var renaming by remember { mutableStateOf<CustomizeCatRow?>(null) }
+    var showNewCatPicker by remember { mutableStateOf(false) }
     // The category whose Hide button was clicked to close a range — opens the Show/Hide/Cancel prompt.
     var rangeEnd by remember { mutableStateOf<CustomizeCatRow?>(null) }
     // PIN gate: asked on every entry (state is per-composition, so leaving the screen re-locks it).
@@ -78,6 +94,27 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var confirmPinStage by remember { mutableStateOf(false) }
     var pinMismatch by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
+    val newCatRowFocus = remember { FocusRequester() } // "New category behavior" row — restore target after its picker
+    // Opener row for whichever dialog (new-category picker, rename) is open — restored on close so
+    // focus doesn't always jump back to the Live TV section chip.
+    var dialogReturn by remember { mutableStateOf<FocusRequester?>(null) }
+
+    // CH+- key paging for the category list (same as Live/Movies/Series browse). The modifier consumes
+    // the CH keys and moves focus itself, so it can never leak focus out of the list.
+    val settingsVm: SettingsViewModel = koinViewModel()
+    val chNavEnabled by settingsVm.chNavEnabled.collectAsStateWithLifecycle()
+    val chNavUpSkip by settingsVm.chNavUpSkip.collectAsStateWithLifecycle()
+    val chNavDownSkip by settingsVm.chNavDownSkip.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var listPaneFocused by remember { mutableStateOf(false) }
+    // Index (within `rows`) of the category row that currently holds focus — the paging anchor.
+    var focusedCatIndex by remember { mutableIntStateOf(0) }
+    // One FocusRequester per category row, so a jump can land focus on the target row.
+    val rowFocusers = remember(rows) { rows.map { FocusRequester() } }
+    // LazyColumn items before the category rows (hidden-items header + hidden rows + "Categories"
+    // header) — the offset that maps a category index to its LazyColumn item index.
+    val headerOffset = if (hiddenChannels.isNotEmpty()) hiddenChannels.size + 2 else 0
 
     // Wait for the stored lock state before showing anything (no unlocked flash).
     if (!pinLock.loaded) {
@@ -113,10 +150,23 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(60); runCatching { firstFocus.requestFocus() } }
+    // Restore focus to the row that opened a dialog (new-category picker / rename) when it closes —
+    // previously closing either always landed on the Live TV section chip (firstFocus).
+    LaunchedEffect(showNewCatPicker, renaming) {
+        if (showNewCatPicker || renaming != null) return@LaunchedEffect
+        dialogReturn?.let { opener ->
+            kotlinx.coroutines.delay(60)
+            runCatching { opener.requestFocus() }
+        }
+        dialogReturn = null
+    }
 
     // While a span selection is in progress, Back cancels the selection instead of leaving the screen.
     BackHandler { if (rangeAnchorKey != null) vm.cancelRange() else onBack() }
 
+    // Action pills on this panel frost with CARDS (the surface the panel rows use), not the DIALOGS
+    // default. Covers the chip/move/unhide buttons; trailing Popups don't inherit this anyway.
+    CompositionLocalProvider(LocalActionSurface provides GlassSurface.CARDS) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -165,6 +215,24 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(16.dp))
 
+        // Same preference for every section (Live/Movies/Series), so it lives above the section picker
+        // rather than being buried in each section's category list.
+        Row2(
+            icon = OwnTVIcon.PLAYLIST,
+            title = "New category behavior",
+            desc = if (hideNewCategories) {
+                "Hide - new categories added on re-sync are hidden by default"
+            } else {
+                "Show - new categories added on re-sync are shown by default"
+            },
+            chip = if (hideNewCategories) "Hide" else "Show",
+            primaryChip = !hideNewCategories,
+            chevron = true,
+            onClick = { dialogReturn = newCatRowFocus; showNewCatPicker = true },
+            modifier = Modifier.focusRequester(newCatRowFocus),
+        )
+        Spacer(Modifier.height(16.dp))
+
         // Section picker
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionChip("Live TV", section == MediaType.LIVE, Modifier.focusRequester(firstFocus)) { vm.selectSection(MediaType.LIVE) }
@@ -194,7 +262,30 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(12.dp))
         }
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                // Pin vertical focus inside the category list: a held Up/Down that outruns the lazy
+                // composition would otherwise escape to the section chips / sidebar. Every other browse
+                // list in the app (Movies/Series/Live/Epg/Downloads) uses this same trap.
+                .trapVerticalFocusExit()
+                .onFocusChanged { listPaneFocused = it.hasFocus }
+                .chNavPaging(
+                    enabled = chNavEnabled,
+                    upSkip = chNavUpSkip,
+                    downSkip = chNavDownSkip,
+                    isFocused = { listPaneFocused },
+                    lastIndex = { rows.lastIndex },
+                    currentTargetIndex = { focusedCatIndex },
+                    onJumpToIndex = { idx ->
+                        scope.jumpLazyListTo(listState, headerOffset + idx) {
+                            rowFocusers.getOrNull(idx)?.let { runCatching { it.requestFocus() } }
+                        }
+                    },
+                ),
+        ) {
             // Hidden items of this section first (hidden via each section's long-press menu) — kept on
             // top so they're findable even when a provider has hundreds of categories below.
             if (hiddenChannels.isNotEmpty()) {
@@ -250,11 +341,13 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     )
                 }
             }
-            items(rows, key = { it.key }) { row ->
+            itemsIndexed(rows, key = { _, r -> r.key }) { index, row ->
                 CategoryRow(
                     row = row,
                     inRangeMode = rangeAnchorKey != null,
                     isAnchor = row.key == rangeAnchorKey,
+                    focusRequester = rowFocusers.getOrNull(index),
+                    onRowFocused = { focusedCatIndex = index },
                     onMoveUp = { vm.move(row, up = true) },
                     onMoveDown = { vm.move(row, up = false) },
                     onMoveTop = { vm.moveToEdge(row, top = true) },
@@ -266,6 +359,16 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 )
             }
         }
+    }
+
+    if (showNewCatPicker) {
+        PickerDialog(
+            title = "New category behavior",
+            options = listOf("SHOW" to "Show", "HIDE" to "Hide"),
+            selected = if (hideNewCategories) "HIDE" else "SHOW",
+            onSelect = { value -> vm.setHideNewCategories(value == "HIDE"); showNewCatPicker = false },
+            onDismiss = { showNewCatPicker = false },
+        )
     }
 
     renaming?.let { row ->
@@ -332,6 +435,7 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
         }
     }
+    } // CompositionLocalProvider
 }
 
 /**
@@ -345,7 +449,7 @@ private fun RangeHideDialog(count: Int, onHide: () -> Unit, onShow: () -> Unit, 
     LaunchedEffect(Unit) { runCatching { hideFocus.requestFocus() } }
     BackHandler { onDismiss() }
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -379,6 +483,7 @@ private fun SectionChip(label: String, selected: Boolean, modifier: Modifier = M
         shape = RoundedCornerShape(50),
         selectedContainerColor = colors.primaryContainer,
         contentAlignment = Alignment.Center,
+        surface = GlassSurface.CARDS,
     ) { focused ->
         Text(
             label,
@@ -399,6 +504,8 @@ private fun CategoryRow(
     row: CustomizeCatRow,
     inRangeMode: Boolean,
     isAnchor: Boolean,
+    focusRequester: FocusRequester?,
+    onRowFocused: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onMoveTop: () -> Unit,
@@ -415,7 +522,12 @@ private fun CategoryRow(
             .clip(RoundedCornerShape(12.dp))
             // Tint the anchor while a range is in progress so its starting point is obvious.
             .background(if (isAnchor) colors.primaryContainer else colors.surfaceContainerHigh)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            // CH+- paging: a focusGroup with a FocusRequester so a jump lands focus on this row's first
+            // button; report up whenever any of the row's buttons gains focus (the paging anchor).
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusGroup()
+            .onFocusChanged { if (it.hasFocus) onRowFocused() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -426,13 +538,17 @@ private fun CategoryRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (row.hidden || row.renamed) {
+            if (row.hidden || row.renamed || row.providerName != null) {
                 Text(
                     buildString {
                         if (row.hidden) append("Hidden")
                         if (row.renamed) {
-                            if (row.hidden) append("  ·  ")
+                            if (isNotEmpty()) append("  ·  ")
                             append("was “${row.originalName}”")
+                        }
+                        row.providerName?.let {
+                            if (isNotEmpty()) append("  ·  ")
+                            append(it)
                         }
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -485,7 +601,7 @@ private fun PinConfirmDialog(
     BackHandler { onDismiss() }
     tv.own.owntv.ui.theme.PopupFontTheme {
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(

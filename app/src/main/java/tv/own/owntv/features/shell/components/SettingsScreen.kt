@@ -3,6 +3,7 @@ package tv.own.owntv.features.shell.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -12,6 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,10 +28,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -34,8 +41,15 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -65,14 +79,23 @@ import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.components.ContentPanelFill
 import tv.own.owntv.ui.components.roundedPanel
 import tv.own.owntv.ui.components.StorageBrowser
+import tv.own.owntv.ui.components.BackgroundImageChooserDialog
+import tv.own.owntv.ui.components.ingestBackgroundImage
+import tv.own.owntv.ui.components.trapAllFocusExit
+import tv.own.owntv.ui.theme.ALL_GLASS_SURFACES
 import tv.own.owntv.ui.theme.Dimens
+import tv.own.owntv.ui.theme.GlassConfig
+import tv.own.owntv.ui.theme.GlassSurface
+import tv.own.owntv.ui.theme.LocalGlass
 import tv.own.owntv.ui.theme.OwnTVTheme
 import tv.own.owntv.ui.theme.ThemeMode
 import tv.own.owntv.ui.theme.UiZoom
+import kotlin.math.roundToInt
+import java.io.File
 
 private enum class TileTone { PRIMARY, SECONDARY, TERTIARY }
 
-private enum class SettingsTab { ROOT, SOURCES, EPG, PROFILES, BACKUP, VIDEO, CUSTOMIZE, HOME, NETWORK, METADATA, WEATHER, NAV_MENU, CH_NAV }
+private enum class SettingsTab { ROOT, SOURCES, EPG, PROFILES, BACKUP, VIDEO, MINI_PLAYER, CUSTOMIZE, HOME, NETWORK, METADATA, WEATHER, NAV_MENU, CH_NAV }
 
 /**
  * The MD3 Settings screen (shown when [MainSection.SETTINGS] is active): grouped sections, each row
@@ -103,6 +126,10 @@ fun SettingsScreen(
     var showAnimations by remember { mutableStateOf(false) }
     var showStartup by remember { mutableStateOf(false) }
     var showErrorLog by remember { mutableStateOf(false) }
+    var showBgImageChooser by remember { mutableStateOf(false) }
+    var showBgPicker by remember { mutableStateOf(false) }
+    var showBgRemote by remember { mutableStateOf(false) }
+    var showGlassEffect by remember { mutableStateOf(false) }
 
     // Batch 4 · Settings search + quick toggles. Empty query = normal grouped list; a non-blank
     // query swaps the list for flat results that carry their group context ("Playback › HDR").
@@ -127,16 +154,32 @@ fun SettingsScreen(
     val animationsRowFocus = remember { FocusRequester() }
     val startupRowFocus = remember { FocusRequester() }
     val errorLogRowFocus = remember { FocusRequester() }
-    // NOTE: this restore request crosses INTO the root focus group from outside (the dialog), so
-    // the group's onEnter intercepts it — onEnter must consult dialogReturn first (it does, below)
-    // or it would hijack the restore to its own default target. dialogReturn is cleared by onEnter.
+    val glassEffectRowFocus = remember { FocusRequester() }
+    // Hoisted scroll state for the root settings list. We snapshot its position the instant a row is
+    // clicked (in onClick, before any recomposition) and restore it on dialog close, so the list
+    // doesn't visibly jump/scroll when the dialog opens or when we refocus the opener row afterward.
+    val scrollState = rememberScrollState()
+    var savedScroll by remember { mutableIntStateOf(0) }
+    val anyDialogOpen = showZoom || showTheme || showAccent || showFolderPicker || showUpdate || showAbout || showCatchupTime || showClearHistory || showAnimations || showStartup || showErrorLog || showBgImageChooser || showBgPicker || showGlassEffect
+    // When a dialog closes, restore focus to the row that opened it. NOTE: this restore crosses
+    // INTO the root focus group from outside (the dialog), but onEnter does NOT fire for programmatic
+    // requestsFocus (only for directional entry) — so dialogReturn must be cleared HERE, not in onEnter.
+    // If it's left set, the next directional entry (e.g. sidebar→here) would re-route to a stale row.
     var dialogReturn by remember { mutableStateOf<FocusRequester?>(null) }
-    LaunchedEffect(showZoom, showTheme, showAccent, showFolderPicker, showUpdate, showAbout, showCatchupTime, showClearHistory, showAnimations, showStartup, showErrorLog) {
-        if (!showZoom && !showTheme && !showAccent && !showFolderPicker && !showUpdate && !showAbout && !showCatchupTime && !showClearHistory && !showAnimations && !showStartup && !showErrorLog) {
+    LaunchedEffect(showZoom, showTheme, showAccent, showFolderPicker, showUpdate, showAbout, showCatchupTime, showClearHistory, showAnimations, showStartup, showErrorLog, showBgImageChooser, showBgPicker, showGlassEffect) {
+        if (!anyDialogOpen) {
+            // When a scrim dialog is torn down, Compose's focus re-search through the newly-exposed
+            // scrollable Column resets its scroll to 0 and then bringIntoView-animates to wherever
+            // focus lands. We counter that by waiting one frame (so the scrim is fully gone), snapping
+            // the scroll back to where the user left it (scrollTo is instant — no animation), THEN
+            // requesting focus on the opener row, which is now already in view — so no animation.
+            withFrameNanos { }
+            runCatching { scrollState.scrollTo(savedScroll) }
             dialogReturn?.let { row ->
                 kotlinx.coroutines.delay(80)
                 runCatching { row.requestFocus() }
             }
+            dialogReturn = null
         }
     }
     val settingsVm: SettingsViewModel = koinViewModel()
@@ -152,6 +195,8 @@ fun SettingsScreen(
     val catchupChannels by settingsVm.catchupChannelCount.collectAsStateWithLifecycle()
     val accent by settingsVm.accent.collectAsStateWithLifecycle()
     val customAccent by settingsVm.customAccent.collectAsStateWithLifecycle()
+    val bgImagePath by settingsVm.bgImagePath.collectAsStateWithLifecycle()
+    val glassConfig by settingsVm.glassConfig.collectAsStateWithLifecycle()
     val animationLevel by settingsVm.animationLevel.collectAsStateWithLifecycle()
     val weatherEnabled by settingsVm.weatherEnabled.collectAsStateWithLifecycle()
     val startupMode by settingsVm.startupMode.collectAsStateWithLifecycle()
@@ -166,6 +211,7 @@ fun SettingsScreen(
         SettingsTab.PROFILES to FocusRequester(),
         SettingsTab.BACKUP to FocusRequester(),
         SettingsTab.VIDEO to FocusRequester(),
+        SettingsTab.MINI_PLAYER to FocusRequester(),
         SettingsTab.CUSTOMIZE to FocusRequester(),
         SettingsTab.HOME to FocusRequester(),
         SettingsTab.NETWORK to FocusRequester(),
@@ -175,6 +221,9 @@ fun SettingsScreen(
         SettingsTab.CH_NAV to FocusRequester(),
     ) }
     val open: (SettingsTab) -> Unit = { lastTab = it; tab = it }
+    // Restore focus to the row a sub-screen was opened from when the user navigates back. Fresh entry
+    // intentionally does NOT grab focus here — every other main-menu section lets the shell/sidebar
+    // own initial focus, and Settings stays consistent with them.
     LaunchedEffect(tab) {
         if (tab == SettingsTab.ROOT && lastTab != null) {
             kotlinx.coroutines.delay(60)
@@ -191,6 +240,7 @@ fun SettingsScreen(
         SettingsTab.PROFILES -> { ManageProfilesScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
         SettingsTab.BACKUP -> { BackupScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
         SettingsTab.VIDEO -> { VideoPlayerSettingsScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
+        SettingsTab.MINI_PLAYER -> { tv.own.owntv.features.settings.MiniPlayerSettingsScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
         SettingsTab.CUSTOMIZE -> { CustomizeScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
         SettingsTab.HOME -> { HomeSettingsScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
         SettingsTab.NETWORK -> { tv.own.owntv.features.settings.NetworkSettingsScreen(onBack = { tab = SettingsTab.ROOT }, modifier = modifier); return }
@@ -206,19 +256,21 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .roundedPanel(fillColor = ContentPanelFill)
-            // onEnter fires for ANY focus entry from outside the group: D-pad entry from the
-            // sidebar, but ALSO our own programmatic dialog-close restores (the dialogs live
-            // outside this group). So it must route to the pending dialog-return row first, then
-            // the last-opened sub-menu's row, then the first row.
+            // onEnter fires ONLY for directional entry into this group (sidebar D-pad, etc.), NOT for
+            // programmatic restores — those are handled by the dialog-return LaunchedEffect above (and
+            // dialogReturn is cleared there). So this only picks the entry fallback: the last-opened
+            // sub-menu's row if any, else — during search — the always-bound search field (every rowFocus
+            // is only attached while the search list is hidden, so PROFILES is unbound mid-search), else
+            // the Profiles row.
             .focusProperties {
                 onEnter = {
-                    val target = dialogReturn ?: rowFocus[lastTab] ?: rowFocus.getValue(SettingsTab.PROFILES)
-                    dialogReturn = null
+                    val target = rowFocus[lastTab]
+                        ?: if (searchQuery.isBlank()) rowFocus.getValue(SettingsTab.PROFILES) else searchFieldFocus
                     runCatching { target.requestFocus() }
                 }
             }
             .focusGroup()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 40.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -322,7 +374,7 @@ fun SettingsScreen(
             title = "Download folder",
             chip = downloadRoot.ifBlank { "App storage" }.let { java.io.File(it).name.ifBlank { it } },
             chipTone = TileTone.TERTIARY,
-            onClick = { dialogReturn = folderRowFocus; showFolderPicker = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = folderRowFocus; showFolderPicker = true }, showChevron = true,
             modifier = Modifier.focusRequester(folderRowFocus),
         )
         SettingsRow(
@@ -334,7 +386,7 @@ fun SettingsScreen(
         SettingsRow(
             tone = TileTone.SECONDARY, icon = OwnTVIcon.HISTORY,
             title = "Clear watch history", desc = "Remove this profile's recently-watched & continue rows",
-            onClick = { dialogReturn = clearHistoryRowFocus; showClearHistory = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = clearHistoryRowFocus; showClearHistory = true }, showChevron = true,
             modifier = Modifier.focusRequester(clearHistoryRowFocus),
         )
         SectionDivider()
@@ -343,7 +395,7 @@ fun SettingsScreen(
             tone = TileTone.PRIMARY, icon = OwnTVIcon.THEME,
             title = "Theme", desc = "Light, dark or follow the system",
             chip = themeLabel(themeMode), chipTone = TileTone.PRIMARY,
-            onClick = { dialogReturn = themeRowFocus; showTheme = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = themeRowFocus; showTheme = true }, showChevron = true,
             modifier = Modifier.focusRequester(themeRowFocus),
         )
         SettingsRow(
@@ -351,21 +403,32 @@ fun SettingsScreen(
             title = "Accent color", desc = "Tint the interface — presets, palette or hex code",
             chip = if (customAccent.isNotBlank()) customAccent.uppercase() else accent.label,
             chipTone = TileTone.SECONDARY,
-            onClick = { dialogReturn = accentRowFocus; showAccent = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = accentRowFocus; showAccent = true }, showChevron = true,
             modifier = Modifier.focusRequester(accentRowFocus),
+        )
+        // One consolidated "Glass Effect" entry: opens a dialog holding the Liquid-glass on/off toggle,
+        // the background-image chooser, and the transparency stepper (see GlassEffectDialog).
+        val glassOn = glassConfig.enabled
+        SettingsRow(
+            tone = TileTone.PRIMARY, icon = OwnTVIcon.THEME,
+            title = "Glass Effect", desc = "Translucent frosted panels, background image and transparency",
+            chip = if (glassOn) "On" else "Off",
+            chipTone = if (glassOn) TileTone.PRIMARY else TileTone.SECONDARY,
+            onClick = { savedScroll = scrollState.value; dialogReturn = glassEffectRowFocus; showGlassEffect = true }, showChevron = true,
+            modifier = Modifier.focusRequester(glassEffectRowFocus),
         )
         SettingsRow(
             tone = TileTone.SECONDARY, icon = OwnTVIcon.ZOOM,
             title = "UI Zoom", desc = "Scale the whole interface",
             chip = UiZoom.label(uiZoomPercent), chipTone = TileTone.SECONDARY,
-            onClick = { dialogReturn = zoomRowFocus; showZoom = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = zoomRowFocus; showZoom = true }, showChevron = true,
             modifier = Modifier.focusRequester(zoomRowFocus),
         )
         SettingsRow(
             tone = TileTone.SECONDARY, icon = OwnTVIcon.THEME,
             title = "Animations", desc = "Turn interface motion on or off — Off feels snappier on lower-end TV boxes",
             chip = animationLevel.label, chipTone = TileTone.SECONDARY,
-            onClick = { dialogReturn = animationsRowFocus; showAnimations = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = animationsRowFocus; showAnimations = true }, showChevron = true,
             modifier = Modifier.focusRequester(animationsRowFocus),
         )
         SettingsRow(
@@ -396,6 +459,12 @@ fun SettingsScreen(
                 onClick = { settingsVm.setLivePreviewAudio(!previewAudio) },
             )
         }
+        SettingsRow(
+            tone = TileTone.TERTIARY, icon = OwnTVIcon.PIP,
+            title = "Mini-player", desc = "Size and position of the docked mini-player",
+            onClick = { open(SettingsTab.MINI_PLAYER) }, showChevron = true,
+            modifier = Modifier.focusRequester(rowFocus.getValue(SettingsTab.MINI_PLAYER)),
+        )
         SettingsRow(
             tone = TileTone.PRIMARY, icon = OwnTVIcon.VIDEO,
             title = "HDR", desc = "Use HDR output when the video & TV support it",
@@ -429,7 +498,7 @@ fun SettingsScreen(
                 SettingsRepository.CatchupTimezone.MANUAL -> utcOffsetLabel(catchupOffset)
             },
             chipTone = TileTone.PRIMARY,
-            onClick = { dialogReturn = catchupRowFocus; showCatchupTime = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = catchupRowFocus; showCatchupTime = true }, showChevron = true,
             modifier = Modifier.focusRequester(catchupRowFocus),
         )
         SettingsRow(
@@ -441,7 +510,7 @@ fun SettingsScreen(
         SettingsRow(
             tone = TileTone.SECONDARY, icon = OwnTVIcon.HISTORY,
             title = "Playback error log", desc = "The last playback failures — details to read or report",
-            onClick = { dialogReturn = errorLogRowFocus; showErrorLog = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = errorLogRowFocus; showErrorLog = true }, showChevron = true,
             modifier = Modifier.focusRequester(errorLogRowFocus),
         )
 
@@ -460,14 +529,14 @@ fun SettingsScreen(
             tone = TileTone.SECONDARY, icon = OwnTVIcon.HOME,
             title = "App startup", desc = "What OwnTV opens when it starts",
             chip = startupMode.label, chipTone = TileTone.PRIMARY,
-            onClick = { dialogReturn = startupRowFocus; showStartup = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = startupRowFocus; showStartup = true }, showChevron = true,
             modifier = Modifier.focusRequester(startupRowFocus),
         )
         SettingsRow(
             tone = TileTone.PRIMARY, icon = OwnTVIcon.DOWNLOADS,
             title = "Check for updates", desc = "Get the latest version from GitHub Releases",
             chip = "v${tv.own.owntv.BuildConfig.VERSION_NAME}",
-            onClick = { dialogReturn = updateRowFocus; showUpdate = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = updateRowFocus; showUpdate = true }, showChevron = true,
             modifier = Modifier.focusRequester(updateRowFocus),
         )
         SettingsRow(
@@ -480,7 +549,7 @@ fun SettingsScreen(
         SettingsRow(
             tone = TileTone.SECONDARY, icon = OwnTVIcon.MENU,
             title = "About", desc = "Version, license & project info",
-            onClick = { dialogReturn = aboutRowFocus; showAbout = true }, showChevron = true,
+            onClick = { savedScroll = scrollState.value; dialogReturn = aboutRowFocus; showAbout = true }, showChevron = true,
             modifier = Modifier.focusRequester(aboutRowFocus),
         )
         } else {
@@ -500,23 +569,24 @@ fun SettingsScreen(
                 SettingsSearchEntry("Content", "Home screen", "rows hero reorder filter", OwnTVIcon.HOME, TileTone.SECONDARY) { open(SettingsTab.HOME) },
                 SettingsSearchEntry("Content", "Metadata (TMDB)", "posters plots cast ratings", OwnTVIcon.VIDEO, TileTone.PRIMARY) { open(SettingsTab.METADATA) },
                 SettingsSearchEntry("Content", "Download folder", "storage path directory", OwnTVIcon.DOWNLOADS, TileTone.TERTIARY,
-                    chip = downloadRoot.ifBlank { "App storage" }.let { java.io.File(it).name.ifBlank { it } }, chipTone = TileTone.TERTIARY) { dialogReturn = searchFieldFocus; showFolderPicker = true },
+                    chip = downloadRoot.ifBlank { "App storage" }.let { java.io.File(it).name.ifBlank { it } }, chipTone = TileTone.TERTIARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showFolderPicker = true },
                 SettingsSearchEntry("Content", "Backup & Restore", "export import profiles sources", OwnTVIcon.DOWNLOADS, TileTone.TERTIARY) { open(SettingsTab.BACKUP) },
-                SettingsSearchEntry("Content", "Clear watch history", "recently watched continue remove", OwnTVIcon.HISTORY, TileTone.SECONDARY) { dialogReturn = searchFieldFocus; showClearHistory = true },
+                SettingsSearchEntry("Content", "Clear watch history", "recently watched continue remove", OwnTVIcon.HISTORY, TileTone.SECONDARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showClearHistory = true },
                 SettingsSearchEntry("Appearance", "Theme", "light dark system", OwnTVIcon.THEME, TileTone.PRIMARY,
-                    chip = themeLabel(themeMode)) { dialogReturn = searchFieldFocus; showTheme = true },
+                    chip = themeLabel(themeMode)) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showTheme = true },
                 SettingsSearchEntry("Appearance", "Accent color", "tint palette hex preset", OwnTVIcon.PALETTE, TileTone.SECONDARY,
-                    chip = if (customAccent.isNotBlank()) customAccent.uppercase() else accent.label, chipTone = TileTone.SECONDARY) { dialogReturn = searchFieldFocus; showAccent = true },
+                    chip = if (customAccent.isNotBlank()) customAccent.uppercase() else accent.label, chipTone = TileTone.SECONDARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showAccent = true },
                 SettingsSearchEntry("Appearance", "UI Zoom", "scale interface size", OwnTVIcon.ZOOM, TileTone.SECONDARY,
-                    chip = UiZoom.label(uiZoomPercent), chipTone = TileTone.SECONDARY) { dialogReturn = searchFieldFocus; showZoom = true },
+                    chip = UiZoom.label(uiZoomPercent), chipTone = TileTone.SECONDARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showZoom = true },
                 SettingsSearchEntry("Appearance", "Animations", "motion snappier performance", OwnTVIcon.THEME, TileTone.SECONDARY,
-                    chip = animationLevel.label, chipTone = TileTone.SECONDARY) { dialogReturn = searchFieldFocus; showAnimations = true },
+                    chip = animationLevel.label, chipTone = TileTone.SECONDARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showAnimations = true },
                 SettingsSearchEntry("Appearance", "Weather", "top bar chip location celsius fahrenheit", OwnTVIcon.EPG, TileTone.SECONDARY,
                     chip = if (weatherEnabled) "On" else "Off", chipTone = if (weatherEnabled) TileTone.PRIMARY else TileTone.SECONDARY) { open(SettingsTab.WEATHER) },
                 SettingsSearchEntry("Playback", "Live preview", "auto play focus channel", OwnTVIcon.LIVE_TV, TileTone.TERTIARY,
                     chip = if (livePreview) "On" else "Off", chipTone = if (livePreview) TileTone.PRIMARY else TileTone.SECONDARY, showChevron = false) { settingsVm.setLivePreviewEnabled(!livePreview) },
                 SettingsSearchEntry("Playback", "Preview audio", "sound live preview", OwnTVIcon.AUDIO, TileTone.SECONDARY,
                     chip = if (previewAudio) "On" else "Off", chipTone = if (previewAudio) TileTone.PRIMARY else TileTone.SECONDARY, showChevron = false) { settingsVm.setLivePreviewAudio(!previewAudio) },
+                SettingsSearchEntry("Playback", "Mini-player", "docked pip miniplayer size position scale percent corner move", OwnTVIcon.PIP, TileTone.TERTIARY) { open(SettingsTab.MINI_PLAYER) },
                 SettingsSearchEntry("Playback", "HDR", "high dynamic range output", OwnTVIcon.VIDEO, TileTone.PRIMARY,
                     chip = if (hdr) "On" else "Off", chipTone = if (hdr) TileTone.PRIMARY else TileTone.SECONDARY, showChevron = false) { settingsVm.setHdrEnabled(!hdr) },
                 SettingsSearchEntry("Playback", "Surround sound", "dolby dts 5.1 7.1 receiver audio", OwnTVIcon.AUDIO, TileTone.SECONDARY,
@@ -527,17 +597,18 @@ fun SettingsScreen(
                     chip = when (catchupTz) {
                         SettingsRepository.CatchupTimezone.DEVICE -> "Device"
                         SettingsRepository.CatchupTimezone.MANUAL -> utcOffsetLabel(catchupOffset)
-                    }) { dialogReturn = searchFieldFocus; showCatchupTime = true },
+                    }) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showCatchupTime = true },
                 SettingsSearchEntry("Playback", "Video Player Settings", "decoder subtitles sync", OwnTVIcon.VIDEO, TileTone.TERTIARY) { open(SettingsTab.VIDEO) },
-                SettingsSearchEntry("Playback", "Playback error log", "error crash failure diagnostics report", OwnTVIcon.HISTORY, TileTone.SECONDARY) { dialogReturn = searchFieldFocus; showErrorLog = true },
+                SettingsSearchEntry("Playback", "Live latency", "live buffer latency delay low latency seconds close to live edge", OwnTVIcon.LIVE_TV, TileTone.TERTIARY) { open(SettingsTab.VIDEO) },
+                SettingsSearchEntry("Playback", "Playback error log", "error crash failure diagnostics report", OwnTVIcon.HISTORY, TileTone.SECONDARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showErrorLog = true },
                 SettingsSearchEntry("Network", "Proxy", "http traffic route", OwnTVIcon.SHARE, TileTone.SECONDARY) { open(SettingsTab.NETWORK) },
                 SettingsSearchEntry("App", "App startup", "launch open landing", OwnTVIcon.HOME, TileTone.SECONDARY,
-                    chip = startupMode.label) { dialogReturn = searchFieldFocus; showStartup = true },
+                    chip = startupMode.label) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showStartup = true },
                 SettingsSearchEntry("App", "Check for updates", "github release version", OwnTVIcon.DOWNLOADS, TileTone.PRIMARY,
-                    chip = "v${tv.own.owntv.BuildConfig.VERSION_NAME}") { dialogReturn = searchFieldFocus; showUpdate = true },
+                    chip = "v${tv.own.owntv.BuildConfig.VERSION_NAME}") { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showUpdate = true },
                 SettingsSearchEntry("App", "Check updates on startup", "auto update new version", OwnTVIcon.HISTORY, TileTone.SECONDARY,
                     chip = if (updateCheckOnStart) "On" else "Off", chipTone = if (updateCheckOnStart) TileTone.PRIMARY else TileTone.SECONDARY, showChevron = false) { settingsVm.setUpdateCheckOnStart(!updateCheckOnStart) },
-                SettingsSearchEntry("App", "About", "version license project info", OwnTVIcon.MENU, TileTone.SECONDARY) { dialogReturn = searchFieldFocus; showAbout = true },
+                SettingsSearchEntry("App", "About", "version license project info", OwnTVIcon.MENU, TileTone.SECONDARY) { savedScroll = scrollState.value; dialogReturn = searchFieldFocus; showAbout = true },
             )
             val tokens = searchQuery.trim().lowercase().split(" ").filter { it.isNotBlank() }
             val results = entries.filter { e -> tokens.all { t -> e.haystack.contains(t) } }
@@ -623,6 +694,25 @@ fun SettingsScreen(
     if (showZoom) {
         ZoomDialog(current = uiZoomPercent, onSet = onSetZoom, onDismiss = { showZoom = false })
     }
+    if (showGlassEffect) {
+        GlassEffectDialog(
+            glassOn = glassConfig.enabled,
+            alphaPercent = (glassConfig.alpha * 100).roundToInt(),
+            bgOn = bgImagePath.isNotBlank(),
+            onToggleGlass = {
+                val on = glassConfig.enabled
+                settingsVm.setGlassScopeBitmask(if (on) 0 else GlassConfig(ALL_GLASS_SURFACES).toBitmask())
+            },
+            onSetAlpha = { settingsVm.setGlassAlphaPercent(it) },
+            blurPercent = (glassConfig.blurStrength * 100).roundToInt(),
+            onSetBlur = { settingsVm.setGlassBlurPercent(it) },
+            scope = glassConfig.scope,
+            onSetScope = { settingsVm.setGlassScopeBitmask(it) },
+            // Hand off to the existing background-image chooser; on close it returns to the Glass Effect row.
+            onOpenBackground = { showGlassEffect = false; dialogReturn = glassEffectRowFocus; showBgImageChooser = true },
+            onDismiss = { showGlassEffect = false },
+        )
+    }
     if (showErrorLog) {
         PlaybackErrorLogDialog(onDismiss = { showErrorLog = false })
     }
@@ -634,6 +724,50 @@ fun SettingsScreen(
             onDismiss = { showFolderPicker = false },
         )
     }
+    if (showBgImageChooser) {
+        BackgroundImageChooserDialog(
+            hasImage = bgImagePath.isNotBlank(),
+            onPickLocal = { showBgImageChooser = false; showBgPicker = true },
+            onPickRemote = { showBgImageChooser = false; showBgRemote = true },
+            onClear = { settingsVm.setBgImagePath(""); showBgImageChooser = false },
+            onDismiss = { showBgImageChooser = false },
+        )
+    }
+    if (showBgRemote) {
+        val context = LocalContext.current
+        val remoteState by settingsVm.remoteState.collectAsStateWithLifecycle()
+        tv.own.owntv.ui.components.RemoteBackgroundDialog(
+            state = remoteState,
+            images = settingsVm.remoteImages,
+            onStart = settingsVm::startRemoteImageListener,
+            onStop = settingsVm::stopRemoteListener,
+            onImageReceived = { file ->
+                // Same ingest as the local pick: copy into app-private storage, then drop the cache temp.
+                val destDir = File(context.filesDir, "backgrounds")
+                val path = runCatching { ingestBackgroundImage(file, destDir) }.getOrNull()
+                runCatching { file.delete() }
+                if (path != null) settingsVm.setBgImagePath(path)
+                showBgRemote = false
+            },
+            onDismiss = { showBgRemote = false },
+        )
+    }
+    if (showBgPicker) {
+        val context = LocalContext.current
+        StorageBrowser(
+            title = "Pick a background image",
+            mode = BrowseMode.FILE,
+            fileExtensions = setOf("png", "jpg", "jpeg", "webp", "bmp"),
+            onPick = { file ->
+                // Copy into app-private storage so USB unplug / source-folder delete can't blank it.
+                val destDir = File(context.filesDir, "backgrounds")
+                val path = runCatching { ingestBackgroundImage(file, destDir) }.getOrNull()
+                if (path != null) settingsVm.setBgImagePath(path)
+                showBgPicker = false
+            },
+            onDismiss = { showBgPicker = false },
+        )
+    }
 }
 
 private fun themeLabel(mode: ThemeMode) = when (mode) {
@@ -642,9 +776,22 @@ private fun themeLabel(mode: ThemeMode) = when (mode) {
     ThemeMode.SYSTEM -> "System"
 }
 
+/** The six quick presets shown at the top of the accent picker. */
+private val AccentPresetChoices: List<tv.own.owntv.ui.theme.AccentColor> =
+    tv.own.owntv.ui.theme.AccentColor.entries.take(6)
+
+/** Convert an HSV triple (h 0..360, s/v 0..1) into an uppercase "#RRGGBB" string. */
+private fun hsvToHex(h: Float, s: Float, v: Float): String {
+    val argb = android.graphics.Color.HSVToColor(floatArrayOf(h, s, v))
+    return "#%06X".format(argb and 0xFFFFFF)
+}
+
 /**
- * Accent picker: preset swatches, a hue/shade palette, and a hex-code field for an exact color.
- * Presets clear the custom color; palette/hex set it (custom overrides the preset in the theme).
+ * Accent picker: a handful of quick presets plus a full HSV color picker — a hue bar and a
+ * saturation/brightness square (each an enter-to-edit D-pad control) with a live preview — and a
+ * hex-code field for an exact color. The dialog scrolls so the on-screen keyboard never hides the
+ * hex field. Presets clear the custom color; the picker/hex set it exactly (custom overrides the
+ * preset in the theme).
  */
 @Composable
 private fun AccentPaletteDialog(
@@ -657,16 +804,35 @@ private fun AccentPaletteDialog(
     val colors = OwnTVTheme.colors
     val isDark = colors.isDark
     val firstFocus = remember { FocusRequester() }
+
+    // Live HSV state seeded from the current custom color (or a pleasant default).
+    val hsv = remember {
+        FloatArray(3).also { out ->
+            val seed = tv.own.owntv.ui.theme.parseAccentHex(customAccent)?.toArgb() ?: 0xFF52DBC8.toInt()
+            android.graphics.Color.colorToHSV(seed, out)
+        }
+    }
+    var hue by remember { mutableStateOf(hsv[0]) }
+    var sat by remember { mutableStateOf(hsv[1]) }
+    var value by remember { mutableStateOf(hsv[2]) }
+    val pickedHex = hsvToHex(hue, sat, value)
     var hexInput by remember { mutableStateOf(customAccent.removePrefix("#")) }
     var hexError by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     BackHandler { onDismiss() }
 
+    // Keep the sliders and hex field in step whenever the HSV picker moves.
+    fun syncHexFromPicker() { hexInput = pickedHex.removePrefix("#") }
+
+    // PopupFontTheme swaps in the Lora serif and applies the shared popup type scale.
+    tv.own.owntv.ui.theme.PopupFontTheme {
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).imePadding().trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
+            // dialogPanel already applies verticalScroll; imePadding on the parent Box lifts the
+            // whole panel above the on-screen keyboard so the hex field stays visible.
             modifier = Modifier.dialogPanel(width = 640.dp, padding = 28.dp),
         ) {
             Text("Accent color", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
@@ -675,7 +841,7 @@ private fun AccentPaletteDialog(
             Text("Presets", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                tv.own.owntv.ui.theme.AccentColor.entries.forEachIndexed { i, ac ->
+                AccentPresetChoices.forEachIndexed { i, ac ->
                     val isSel = customAccent.isBlank() && ac == accent
                     Swatch(
                         color = ac.primary(isDark),
@@ -686,29 +852,11 @@ private fun AccentPaletteDialog(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-            Text("Palette", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-            val hues = (0 until 360 step 30).toList()
-            listOf(0.85f to 0.55f, 0.55f to 0.72f).forEach { (sat, light) ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    hues.forEach { h ->
-                        val c = Color.hsl(h.toFloat(), sat, light)
-                        val hex = "#%06X".format(c.toArgb() and 0xFFFFFF)
-                        Swatch(
-                            color = c,
-                            selected = customAccent.equals(hex, ignoreCase = true),
-                            onClick = { onPickCustom(hex); onDismiss() },
-                            sizeDp = 36,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(20.dp))
             Text("Hex code", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
+            // Kept above the picker on purpose: the on-screen keyboard covers the lower half of the
+            // screen, so the hex field must sit high enough to stay visible while the user types.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("#", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
                 tv.own.owntv.ui.components.OwnTVTextField(
@@ -727,15 +875,158 @@ private fun AccentPaletteDialog(
                         hexError = true
                     }
                 })
-                if (hexError) {
-                    Text("Enter 6 hex digits, e.g. 52DBC8", style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444))
-                }
+            }
+            if (hexError) {
+                Spacer(Modifier.height(8.dp))
+                Text("Enter 6 hex digits, e.g. 52DBC8", style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444))
             }
 
             Spacer(Modifier.height(20.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OwnTVButton("Close", onClick = onDismiss, style = OwnTVButtonStyle.SECONDARY)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Color picker", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    // Hue bar: OK to enter, ◀ ▶ to shift the hue, OK/Back to exit.
+                    HueBar(hue = hue) { h -> hue = h; syncHexFromPicker(); hexError = false }
+                }
+                // Live preview of the currently picked color.
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))))
+                        .border(2.dp, colors.outline, androidx.compose.foundation.shape.CircleShape),
+                )
             }
+            Spacer(Modifier.height(14.dp))
+            // Saturation / Brightness square: OK to enter, D-pad to move the dot, OK/Back to exit.
+            SatValSquare(hue = hue, sat = sat, value = value) { s, v ->
+                sat = s; value = v; syncHexFromPicker(); hexError = false
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OwnTVButton("Close", onClick = onDismiss, style = OwnTVButtonStyle.SECONDARY)
+                Spacer(Modifier.weight(1f))
+                OwnTVButton("Use this color", onClick = { onPickCustom(pickedHex); onDismiss() })
+            }
+        }
+    }
+    }
+}
+
+/** The rainbow gradient for the hue bar (0°→360° across the full spectrum). */
+private val HueSpectrum: List<Color> = (0..360 step 30).map {
+    Color(android.graphics.Color.HSVToColor(floatArrayOf(it.toFloat(), 1f, 1f)))
+}
+
+/**
+ * Hue selector: one focusable rainbow strip. Press OK to enter edit mode (the strip glows amber),
+ * then ◀ ▶ shift the hue; OK or Back exits. Directional keys are consumed only while editing, so a
+ * stray press can't jump focus out of the strip mid-adjust. [hue] is 0..360.
+ */
+@Composable
+private fun HueBar(hue: Float, onHue: (Float) -> Unit) {
+    val colors = OwnTVTheme.colors
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val ring = when {
+        editing -> Color(0xFFFFC24A)
+        focused -> colors.primary
+        else -> colors.outline
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(Brush.horizontalGradient(HueSpectrum))
+            .border(if (editing || focused) 3.dp else 1.dp, ring, RoundedCornerShape(15.dp))
+            .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+            .focusable()
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (e.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { editing = !editing; true }
+                    Key.Back -> if (editing) { editing = false; true } else false
+                    Key.DirectionLeft -> if (editing) { onHue(((hue - 4f) % 360f + 360f) % 360f); true } else false
+                    Key.DirectionRight -> if (editing) { onHue((hue + 4f) % 360f); true } else false
+                    Key.DirectionUp, Key.DirectionDown -> editing // trap vertical only while editing
+                    else -> false
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Knob marking the current hue.
+        BoxWithConstraints {
+            val x = (maxWidth - 12.dp) * (hue / 360f).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .offset(x = x)
+                    .width(12.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White)
+                    .border(2.dp, Color(0x99000000), RoundedCornerShape(6.dp)),
+            )
+        }
+    }
+}
+
+/**
+ * Saturation / Brightness square: OK to enter edit mode (the box glows amber), then D-pad moves the
+ * dot — left/right = saturation, up/down = brightness — and OK or Back exits. All four directions
+ * are consumed while editing so focus stays put; when not editing the box is a normal focus stop.
+ */
+@Composable
+private fun SatValSquare(hue: Float, sat: Float, value: Float, onChange: (Float, Float) -> Unit) {
+    val colors = OwnTVTheme.colors
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val ring = when {
+        editing -> Color(0xFFFFC24A)
+        focused -> colors.primary
+        else -> colors.outline
+    }
+    val hueColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+    val step = 0.04f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(190.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(if (editing || focused) 3.dp else 1.dp, ring, RoundedCornerShape(16.dp))
+            .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+            .focusable()
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (e.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { editing = !editing; true }
+                    Key.Back -> if (editing) { editing = false; true } else false
+                    Key.DirectionLeft -> if (editing) { onChange((sat - step).coerceIn(0f, 1f), value); true } else false
+                    Key.DirectionRight -> if (editing) { onChange((sat + step).coerceIn(0f, 1f), value); true } else false
+                    Key.DirectionUp -> if (editing) { onChange(sat, (value + step).coerceIn(0f, 1f)); true } else false
+                    Key.DirectionDown -> if (editing) { onChange(sat, (value - step).coerceIn(0f, 1f)); true } else false
+                    else -> false
+                }
+            },
+    ) {
+        // Base hue, then white (left→right) and black (bottom→top) gradients = an HSV square.
+        Box(Modifier.matchParentSize().background(hueColor))
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.White, Color.Transparent))))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black))))
+        // Cursor: x = saturation, y = 1 - brightness.
+        BoxWithConstraints(Modifier.matchParentSize()) {
+            val cx = (maxWidth - 22.dp) * sat.coerceIn(0f, 1f)
+            val cy = (maxHeight - 22.dp) * (1f - value).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .offset(x = cx, y = cy)
+                    .size(22.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Transparent)
+                    .border(3.dp, Color.White, androidx.compose.foundation.shape.CircleShape),
+            )
         }
     }
 }
@@ -758,6 +1049,7 @@ private fun Swatch(
         unfocusedContainerColor = Color.Transparent,
         selectedContainerColor = Color.Transparent,
         contentAlignment = Alignment.Center,
+        surface = GlassSurface.DIALOGS,
     ) { _ ->
         Box(
             modifier = Modifier
@@ -783,7 +1075,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     BackHandler { onDismiss() }
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -859,7 +1151,7 @@ private fun PlaybackErrorLogDialog(onDismiss: () -> Unit) {
     BackHandler { onDismiss() }
     val timeFmt = remember { java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault()) }
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(modifier = Modifier.dialogPanel(width = 640.dp, padding = 28.dp)) {
@@ -932,7 +1224,7 @@ private fun ClearHistoryDialog(
     LaunchedEffect(pending) { runCatching { firstFocus.requestFocus() } }
     BackHandler { if (pending != null) pending = null else onDismiss() }
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -984,7 +1276,7 @@ private fun ZoomDialog(current: Int, onSet: (Int) -> Unit, onDismiss: () -> Unit
     var pendingLowZoom by remember { mutableStateOf<Int?>(null) }
     BackHandler { onDismiss() }
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -1038,7 +1330,7 @@ private fun ZoomDialog(current: Int, onSet: (Int) -> Unit, onDismiss: () -> Unit
                 runCatching { firstFocus.requestFocus() }
             }
             Box(
-                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)),
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)).trapAllFocusExit().focusGroup(),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -1078,6 +1370,219 @@ private fun ZoomDialog(current: Int, onSet: (Int) -> Unit, onDismiss: () -> Unit
     }
 }
 
+/**
+ * A stepper for the Liquid Glass fill strength — how opaque the translucent panels are over the
+ * background photo. Higher = more solid (less see-through). Changes apply live. Range 20–95% in 5%
+ * steps so panels can never go fully transparent (text would be unreadable) or fully solid (pointless).
+ */
+@Composable
+private fun GlassEffectDialog(
+    glassOn: Boolean,
+    alphaPercent: Int,
+    blurPercent: Int,
+    bgOn: Boolean,
+    scope: Set<GlassSurface>,
+    onToggleGlass: () -> Unit,
+    onSetAlpha: (Int) -> Unit,
+    onSetBlur: (Int) -> Unit,
+    onSetScope: (Int) -> Unit,
+    onOpenBackground: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = OwnTVTheme.colors
+    val firstFocus = remember { FocusRequester() }
+    // Per-surface scope sub-dialog (advanced). While it is open the main panel is NOT composed at all:
+    // the main panel's trapAllFocusExit would otherwise keep D-pad focus locked inside itself, making
+    // the sub-dialog unreachable. Re-request focus here whenever the main panel comes (back) on screen.
+    var showSurfaces by remember { mutableStateOf(false) }
+    LaunchedEffect(showSurfaces) { if (!showSurfaces) runCatching { firstFocus.requestFocus() } }
+    val min = 20
+    val max = 95
+    val step = 5
+    val default = (GlassConfig.DEFAULT_GLASS_ALPHA * 100).roundToInt()
+    fun clamp(v: Int) = v.coerceIn(min, max)
+    // Backdrop blur ("frost") stepper — 0..100 in 10% steps. 0 keeps the Tier-1 translucency-only look;
+    // only has an effect when a background image is set and the device supports it (API 31+).
+    val blurMin = 0
+    val blurMax = 100
+    val blurStep = 10
+    val blurDefault = (GlassConfig.DEFAULT_BLUR_STRENGTH * 100).roundToInt()
+    fun blurClamp(v: Int) = v.coerceIn(blurMin, blurMax)
+    BackHandler { onDismiss() }
+    if (!showSurfaces) Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup(),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Shared Lora popup font, matching the app's other dialogs.
+        tv.own.owntv.ui.theme.PopupFontTheme {
+        Column(
+            modifier = Modifier.dialogPanel(width = 480.dp, padding = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Glass Effect", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Translucent frosted panels over a background photo, or over the app's own background.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(20.dp))
+            // Master on/off for the liquid glass (works with or without a background image).
+            OwnTVButton(
+                if (glassOn) "Liquid glass: On" else "Liquid glass: Off",
+                onClick = onToggleGlass,
+                style = if (glassOn) OwnTVButtonStyle.PRIMARY else OwnTVButtonStyle.SECONDARY,
+                icon = OwnTVIcon.THEME,
+                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus),
+            )
+            Spacer(Modifier.height(12.dp))
+            // Optional background photo behind everything.
+            OwnTVButton(
+                if (bgOn) "Background image: On" else "Background image: Off",
+                onClick = onOpenBackground,
+                style = OwnTVButtonStyle.SECONDARY,
+                icon = OwnTVIcon.IMAGE,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (glassOn) {
+                Spacer(Modifier.height(22.dp))
+                Text("Transparency", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "How much shows through the panels ($min%–$max%). Higher is more solid.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    StepButton("–", dimmed = alphaPercent <= min) { onSetAlpha(clamp(alphaPercent - step)) }
+                    Text(
+                        "$alphaPercent%",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = colors.primary,
+                        modifier = Modifier.width(120.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    StepButton("+", dimmed = alphaPercent >= max) { onSetAlpha(clamp(alphaPercent + step)) }
+                }
+                // Backdrop blur — the real "frost" behind the panels (needs a background image; API 31+).
+                Spacer(Modifier.height(20.dp))
+                Text("Blur / Frost", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "How frosted the backdrop is ($blurMin%–$blurMax%). Only over a background image." +
+                        if (!bgOn) " Set a background image to enable." else "",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    StepButton("–", dimmed = blurPercent <= blurMin) { onSetBlur(blurClamp(blurPercent - blurStep)) }
+                    Text(
+                        "$blurPercent%",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = colors.primary,
+                        modifier = Modifier.width(120.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    StepButton("+", dimmed = blurPercent >= blurMax) { onSetBlur(blurClamp(blurPercent + blurStep)) }
+                }
+                // Advanced: choose exactly which surfaces render as glass.
+                Spacer(Modifier.height(16.dp))
+                OwnTVButton(
+                    if (scope == ALL_GLASS_SURFACES) "Surfaces: All" else "Surfaces: ${scope.size} of ${ALL_GLASS_SURFACES.size}",
+                    onClick = { showSurfaces = true },
+                    style = OwnTVButtonStyle.SECONDARY,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (glassOn) OwnTVButton("Reset", onClick = { onSetAlpha(default); onSetBlur(blurDefault); onSetScope(GlassConfig(ALL_GLASS_SURFACES).toBitmask()) }, style = OwnTVButtonStyle.SECONDARY)
+                Spacer(Modifier.weight(1f))
+                OwnTVButton("Done", onClick = onDismiss)
+            }
+        }
+        }
+    }
+    if (showSurfaces) {
+        GlassSurfacesDialog(scope = scope, onSetScope = onSetScope, onDismiss = { showSurfaces = false })
+    }
+}
+
+/** User-facing label for a glassable surface. */
+private fun glassSurfaceLabel(s: GlassSurface): String = when (s) {
+    GlassSurface.PANELS -> "Content panels"
+    GlassSurface.SIDEBAR -> "Sidebar"
+    GlassSurface.PREVIEW -> "Preview panes"
+    GlassSurface.DIALOGS -> "Dialogs & popups"
+    GlassSurface.TOPBAR -> "Top bar"
+    GlassSurface.CARDS -> "Cards"
+    GlassSurface.MINI_PLAYER -> "Mini player"
+}
+
+/**
+ * Advanced per-surface glass scope: one On/Off row per [GlassSurface] plus an "All" master.
+ * Changes apply live (persisted via the scope bitmask). Unticking every surface is the same as
+ * turning glass off — the helper text says so instead of blocking it.
+ */
+@Composable
+private fun GlassSurfacesDialog(
+    scope: Set<GlassSurface>,
+    onSetScope: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = OwnTVTheme.colors
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    BackHandler { onDismiss() }
+    fun toggled(s: GlassSurface): Int = GlassConfig(if (s in scope) scope - s else scope + s).toBitmask()
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup(),
+        contentAlignment = Alignment.Center,
+    ) {
+        tv.own.owntv.ui.theme.PopupFontTheme {
+        Column(
+            modifier = Modifier.dialogPanel(width = 440.dp, padding = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Glass surfaces", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Choose which parts of the app render as glass. Turning every surface off turns glass off.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            // All rows use the SECONDARY chrome: with the accent (PRIMARY) fill on every "On" row the
+            // focused row was indistinguishable on TV. State lives in the ": On/Off" text; focus in the
+            // button's own focus highlight.
+            OwnTVButton(
+                if (scope == ALL_GLASS_SURFACES) "All surfaces: On" else "All surfaces: Off",
+                onClick = {
+                    onSetScope(if (scope == ALL_GLASS_SURFACES) 0 else GlassConfig(ALL_GLASS_SURFACES).toBitmask())
+                },
+                style = OwnTVButtonStyle.SECONDARY,
+                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus),
+            )
+            Spacer(Modifier.height(12.dp))
+            GlassSurface.entries.forEach { s ->
+                val on = s in scope
+                OwnTVButton(
+                    "${glassSurfaceLabel(s)}: ${if (on) "On" else "Off"}",
+                    onClick = { onSetScope(toggled(s)) },
+                    style = OwnTVButtonStyle.SECONDARY,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            OwnTVButton("Done", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+        }
+        }
+    }
+}
+
 /** "UTC", "UTC+05:00", "UTC-03:30" — labels a UTC offset (in minutes) for catch-up. */
 private fun utcOffsetLabel(minutes: Int): String {
     if (minutes == 0) return "UTC"
@@ -1101,7 +1606,7 @@ private fun CatchupTimeDialog(
     BackHandler { onDismiss() }
     val manual = mode == SettingsRepository.CatchupTimezone.MANUAL
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).focusGroup(),
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).trapAllFocusExit().focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -1165,6 +1670,7 @@ private fun StepButton(
         modifier = modifier.size(64.dp),
         shape = RoundedCornerShape(18.dp),
         contentAlignment = Alignment.Center,
+        surface = GlassSurface.DIALOGS,
     ) { _ ->
         Text(label, style = MaterialTheme.typography.headlineMedium, color = if (enabled && !dimmed) colors.onSurface else colors.outline)
     }
@@ -1210,6 +1716,7 @@ private fun SettingsRow(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
+        surface = GlassSurface.CARDS,
         contentAlignment = Alignment.CenterStart,
     ) { _ ->
         Row(
@@ -1297,14 +1804,19 @@ private fun QuickToggleChip(
     val onColors = TileTone.PRIMARY.colors()
     val offColors = TileTone.SECONDARY.colors()
     val (bg, fg) = if (on) onColors else offColors
+    // Always-on faint glass edge over the tonal fill (which is opaque, so it hides an outer-surface
+    // rim) so these chips read as glass at rest too, matching the top-bar chips.
+    val glassy = LocalGlass.current.isGlassy(GlassSurface.CARDS)
     FocusableSurface(
         onClick = onToggle,
         shape = RoundedCornerShape(12.dp),
         contentAlignment = Alignment.Center,
+        surface = GlassSurface.CARDS,
     ) { _ ->
         Row(
             modifier = Modifier
                 .background(bg, RoundedCornerShape(12.dp))
+                .then(if (glassy) Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)) else Modifier)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

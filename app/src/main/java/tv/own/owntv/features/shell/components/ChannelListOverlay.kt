@@ -49,6 +49,7 @@ fun ChannelListOverlay(
     channels: List<ChannelEntity>,
     currentId: Long?,
     onSelect: (ChannelEntity) -> Unit,
+    onOpenCategoryList: () -> Unit,
     onDismiss: () -> Unit,
     nowPlaying: Map<Long, String> = emptyMap(),
     modifier: Modifier = Modifier,
@@ -73,7 +74,10 @@ fun ChannelListOverlay(
                 .background(Color.Black.copy(alpha = 0.82f))
                 // Pressing Left again at the list edge closes the overlay (it's anchored on the left).
                 .onPreviewKeyEvent { e ->
-                    if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionLeft) { onDismiss(); true } else false
+                    if (e.type == KeyEventType.KeyDown) {
+                        if (e.key == Key.DirectionLeft) { onOpenCategoryList(); true }
+                        else false
+                    } else false
                 }
                 .padding(vertical = 18.dp),
         ) {

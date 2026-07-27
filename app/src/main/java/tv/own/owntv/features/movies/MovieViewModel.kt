@@ -90,7 +90,7 @@ class MovieViewModel(
     // Observe the active profile's sources reactively so adding/removing a playlist refreshes Movies
     // immediately (was read once at startup, so a new playlist showed nothing until app restart).
     private val ctx: StateFlow<Ctx> = activeProfileSources(settings, sourceDao)
-        .map { aps -> Ctx(aps.profileId, aps.sourceIds) }
+        .map { aps -> Ctx(aps.profileId, aps.movieSourceIds) }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, Ctx(-1L, emptyList()))
 
@@ -213,7 +213,9 @@ class MovieViewModel(
     val metadataMode: StateFlow<tv.own.owntv.core.metadata.MetadataMode> = settings.metadataMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, tv.own.owntv.core.metadata.MetadataMode.PROVIDER_PLUS_TMDB)
 
-    private var playingMovie: MovieEntity? = null
+    // Observable so the player HUD's favorite toggle can reflect/act on the movie being played.
+    private val _playingMovie = MutableStateFlow<MovieEntity?>(null)
+    val playingMovie: StateFlow<MovieEntity?> = _playingMovie.asStateFlow()
 
     init {
         // Periodically persist resume position for the movie currently playing.
@@ -236,7 +238,7 @@ class MovieViewModel(
                 // A–Z also sorts the category folders; manually moved categories stay pinned first.
                 val folders = cats.applyCustomizations(cust, alphaRest = sort == SettingsRepository.SortMode.ALPHA)
                 defaultRail + folders.map { (cat, name) ->
-                    LiveRailItem(LiveKey.Folder(cat.id), name.take(3).uppercase(), name)
+                    LiveRailItem(LiveKey.Folder(cat.id), name)
                 }
             }
         }
@@ -413,7 +415,7 @@ class MovieViewModel(
                 startPositionMs = startPositionMs,
                 userAgent = sourceUa,
             )
-            playingMovie = movie
+            _playingMovie.value = movie
             // Enable the player's OpenSubtitles search for this movie (subtitle plan §4). tmdbId is
             // resolved from the metadata cache when available (review R7) for a stronger match.
             if (pid != null) {
@@ -507,7 +509,7 @@ class MovieViewModel(
 
     /** Persist the resume position if the player is actually playing the tracked movie. */
     fun saveProgressNow() {
-        val m = playingMovie ?: return
+        val m = _playingMovie.value ?: return
         if (player.currentMediaUrl != m.streamUrl || !player.isPlaying.value) return
         val pos = player.position.value
         val dur = player.duration.value
@@ -651,9 +653,9 @@ class MovieViewModel(
     private companion object {
         const val TAG = "OwnTVHome"
         val defaultRail = listOf(
-            LiveRailItem(LiveKey.Favorites, "FAV", "Favorites", OwnTVIcon.STAR),
-            LiveRailItem(LiveKey.History, "HIS", "History", OwnTVIcon.HISTORY),
-            LiveRailItem(LiveKey.All, "ALL", "All Movies"),
+            LiveRailItem(LiveKey.Favorites, "Favorites", OwnTVIcon.STAR),
+            LiveRailItem(LiveKey.History, "History", OwnTVIcon.HISTORY),
+            LiveRailItem(LiveKey.All, "All Movies"),
         )
     }
 }
