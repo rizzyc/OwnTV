@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +54,7 @@ import tv.own.owntv.player.MiniPlayer
 import tv.own.owntv.player.MpvVideoSurface
 import tv.own.owntv.player.OwnTVPlayer
 import tv.own.owntv.player.PlayerHud
+import tv.own.owntv.features.shell.components.CategoryPickerOverlay
 import tv.own.owntv.features.shell.components.AvatarPickerDialog
 import tv.own.owntv.features.shell.components.CategoryRail
 import tv.own.owntv.features.shell.components.ContentPane
@@ -120,6 +121,7 @@ fun OwnTVShell(
     var showAvatarPicker by remember { mutableStateOf(false) }
     var showPlaylistPicker by remember { mutableStateOf(false) }
     var showRecentChannels by remember { mutableStateOf(false) }
+    var showCategoryList by remember { mutableStateOf(false) }
     var playerMode by remember { mutableStateOf(PlayerMode.NONE) }
     // Deep-link: the Guide's "Add EPG" button switches to Settings and opens EPG Sources → add.
     var openEpgAdd by remember { mutableStateOf(false) }
@@ -231,13 +233,18 @@ fun OwnTVShell(
         }
         // A new stream is opening — make sure any Audio Mode video-off state is cleared, else mpv keeps
         // `vid=no` and the new item would play with no picture.
-        player.exitAudioOnly(); runCatching { liveVm.previewEngine.exitAudioOnly() }
+        @OptIn(androidx.media3.common.util.UnstableApi::class)
+        player.exitAudioOnly()
+        @OptIn(androidx.media3.common.util.UnstableApi::class)
+        runCatching { liveVm.previewEngine.exitAudioOnly() }
         if (playerMode != PlayerMode.MINI) playerMode = PlayerMode.FULLSCREEN
     }
     // Restore video output on both engines (no-op unless we were in Audio Mode). mpv `vid=auto` /
     // ExoPlayer surface is re-attached by the surface remount right after.
     val resumeVideo = {
+        @OptIn(androidx.media3.common.util.UnstableApi::class)
         player.exitAudioOnly()
+        @OptIn(androidx.media3.common.util.UnstableApi::class)
         runCatching { liveVm.previewEngine.exitAudioOnly() }
     }
     // The mini-player's own expand button always maximizes.
@@ -247,6 +254,7 @@ fun OwnTVShell(
         playerMode = PlayerMode.NONE
         showChannelList = false
         showRecentChannels = false
+        showCategoryList = false
         liveVm.onFullscreenExited() // no longer full-screen on ExoPlayer → let the preview re-take the engine
         player.stop()
         subtitleController.clear() // leaving the player drops the OpenSubtitles item context
@@ -265,6 +273,7 @@ fun OwnTVShell(
     // Switch the current stream to audio-only and surface the now-playing bar in the top bar. Stop the
     // video decoder FIRST (plan §5 ordering rule), then drop the video surface by leaving FULLSCREEN/MINI.
     val toAudioMode = {
+        @OptIn(androidx.media3.common.util.UnstableApi::class)
         (if (liveOnExo) liveVm.previewEngine else mpvEngine).enterAudioOnly()
         playerMode = PlayerMode.AUDIO
         restoreFocus = true
@@ -332,6 +341,8 @@ fun OwnTVShell(
             showAvatarPicker -> showAvatarPicker = false
             showPlaylistPicker -> showPlaylistPicker = false
             showRecentChannels -> showRecentChannels = false
+            showCategoryList -> showCategoryList = false
+            showChannelList -> showChannelList = false
             showExit -> showExit = false
             focusedLayer == ShellLayer.SIDEBAR -> showExit = true
             else -> runCatching { sidebarFocus.requestFocus() }
@@ -647,11 +658,11 @@ fun OwnTVShell(
                     onAudioMode = toAudioMode,
                     // The channel-list overlay draws ABOVE the HUD; while it's open the HUD goes inert so
                     // its hide/error focus grabs can't yank D-pad focus off the overlay.
-                    inert = showChannelList || showRecentChannels || showSubtitleSearch || showLocalSubPicker,
+                    inert = showChannelList || showRecentChannels || showCategoryList || showSubtitleSearch || showLocalSubPicker,
                     onChannelUp = zap?.let { z -> { z(-1) } },
                     onChannelDown = zap?.let { z -> { z(1) } },
                     onOpenChannelList = if (isLiveChannel && liveCanZap) { { showChannelList = true } } else null,
-                    onOpenRecentChannels = if (isLiveChannel) { { showRecentChannels = true } } else null,
+                    onOpenRecentChannels = if (isLiveChannel) { { showRecentChannels = true; showChannelList = false; showCategoryList = false } } else null,
                     onZapToPrevious = if (isLiveChannel) liveVm::zapToPreviousChannel else null,
                     onRewindLive = if (isLiveChannel && canRewindLive) liveVm::rewindLive else null,
                     onForwardLive = if (isLiveChannel) liveVm::forwardLive else null,
@@ -679,13 +690,6 @@ fun OwnTVShell(
                     // In-stream favorite toggle for the current channel/movie/series.
                     favorite = favActive,
                     onToggleFavorite = favToggle,
-                    // Guide card for the playing channel (nowNext follows previewChannel = what's playing).
-                    liveEpgCard = if (isLiveChannel) {
-                        {
-                            val epg by liveVm.nowNext.collectAsStateWithLifecycle()
-                            tv.own.owntv.features.shell.components.LiveEpgCard(epg = epg)
-                        }
-                    } else null,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // OpenSubtitles search overlay (movies/episodes) — drawn above the HUD; the HUD is inert
@@ -718,12 +722,15 @@ fun OwnTVShell(
                 }
                 tv.own.owntv.ui.components.InAppToast(localSubToast)
                 if (showChannelList && isLiveChannel && zapChannels.size > 1) {
+                    val categoryName by liveVm.selectedCategoryName.collectAsStateWithLifecycle()
                     tv.own.owntv.features.shell.components.ChannelListOverlay(
+                        title = categoryName,
                         channels = zapChannels,
                         currentId = previewChannel?.id,
-                        nowPlaying = overlayNowPlaying,
                         onSelect = { liveVm.ensurePlaying(it); showChannelList = false },
+                        onOpenCategoryList = { showCategoryList = true; showChannelList = false },
                         onDismiss = { showChannelList = false },
+                        nowPlaying = overlayNowPlaying,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -734,6 +741,25 @@ fun OwnTVShell(
                         onClearAll = { liveVm.clearRecentChannels() },
                         onDismiss = { showRecentChannels = false },
                         modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (showCategoryList && isLiveChannel) {
+                    val railItems by liveVm.railItems.collectAsStateWithLifecycle()
+                    val selectedKey by liveVm.selectedKey.collectAsStateWithLifecycle()
+                    val selectedIndex = remember(railItems, selectedKey) {
+                        railItems.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
+                    }
+                    CategoryPickerOverlay(
+                        categories = railItems.map { RailCategory(it.title, it.icon) },
+                        selectedIndex = selectedIndex,
+                        onSelect = { index: Int ->
+                            liveVm.select(railItems[index].key)
+                            liveVm.refreshZapChannels()
+                            showCategoryList = false
+                            showChannelList = true
+                        },
+                        onDismiss = { showCategoryList = false },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             } else {

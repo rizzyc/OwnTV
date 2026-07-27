@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,9 +67,14 @@ fun CategoryPickerOverlay(
     val listState = rememberLazyListState()
     val focusCurrent = remember { FocusRequester() }
 
+    // Robust focus: retry until the node is attached and focus is accepted.
     LaunchedEffect(Unit) {
+        if (categories.isEmpty()) return@LaunchedEffect
         runCatching { listState.scrollToItem(selectedIndex) }
-        runCatching { focusCurrent.requestFocus() }
+        repeat(10) {
+            if (runCatching { focusCurrent.requestFocus() }.isSuccess) return@LaunchedEffect
+            delay(50)
+        }
     }
     BackHandler { onDismiss() }
 

@@ -132,6 +132,10 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE sourceId IN (:sourceIds) ORDER BY sourceId ASC, sortOrder ASC, name ASC")
     fun pagingAllOriginal(sourceIds: List<Long>): PagingSource<Int, ChannelEntity>
 
+    /** Bounded snapshot of all channels in provider order. */
+    @Query("SELECT * FROM channels WHERE sourceId IN (:sourceIds) ORDER BY sourceId ASC, sortOrder ASC, name ASC LIMIT :limit")
+    suspend fun snapshotAllOriginal(sourceIds: List<Long>, limit: Int): List<ChannelEntity>
+
     // --- Manual order (Move) — LEFT JOIN content_order; items with a row come first in their saved
     //     position, the rest fall back to provider/playlist order. ---
     @Query(
@@ -273,6 +277,14 @@ interface ChannelDao {
             "WHERE h.profileId = :profileId AND c.sourceId IN (:sourceIds) ORDER BY h.watchedAt DESC",
     )
     fun pagingHistory(profileId: Long, sourceIds: List<Long>): PagingSource<Int, ChannelEntity>
+
+    /** Bounded snapshot of history. */
+    @Query(
+        "SELECT c.* FROM channels c " +
+            "INNER JOIN watch_history h ON h.itemId = c.id AND h.mediaType = 'LIVE' " +
+            "WHERE h.profileId = :profileId AND c.sourceId IN (:sourceIds) ORDER BY h.watchedAt DESC LIMIT :limit",
+    )
+    suspend fun snapshotHistory(profileId: Long, sourceIds: List<Long>, limit: Int): List<ChannelEntity>
 
     /** Recently-watched row at the top of Live TV. */
     @Query(

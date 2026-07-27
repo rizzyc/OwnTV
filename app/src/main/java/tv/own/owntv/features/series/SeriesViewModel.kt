@@ -331,7 +331,7 @@ class SeriesViewModel(
                 // A–Z also sorts the category folders; manually moved categories stay pinned first.
                 val folders = cats.applyCustomizations(cust, alphaRest = sort == SettingsRepository.SortMode.ALPHA)
                 defaultRail + folders.map { (cat, name) ->
-                    LiveRailItem(LiveKey.Folder(cat.id), name)
+                    LiveRailItem(LiveKey.Folder(cat.id), abbreviate(name), name)
                 }
             }
         }
@@ -886,9 +886,20 @@ class SeriesViewModel(
     private companion object {
         const val TAG = "OwnTVHome"
         val defaultRail = listOf(
-            LiveRailItem(LiveKey.Favorites, "Favorites", OwnTVIcon.STAR),
-            LiveRailItem(LiveKey.History, "History", OwnTVIcon.HISTORY),
-            LiveRailItem(LiveKey.All, "All Series"),
+            LiveRailItem(LiveKey.Favorites, "FAV", "Favorites", OwnTVIcon.STAR),
+            LiveRailItem(LiveKey.History, "HIS", "History", OwnTVIcon.HISTORY),
+            LiveRailItem(LiveKey.All, "ALL", "All Series"),
         )
+    }
+}
+
+/** Short 2–3 char rail label from a category name. */
+private fun abbreviate(name: String): String {
+    val cleaned = name.filter { it.isLetterOrDigit() || it == ' ' }.trim()
+    val words = cleaned.split(' ').filter { it.isNotBlank() }
+    return when {
+        words.isEmpty() -> "•"
+        words.size == 1 -> words[0].take(3).uppercase()
+        else -> words.take(3).joinToString("") { it.first().uppercase() }
     }
 }

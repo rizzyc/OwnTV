@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +47,7 @@ import tv.own.owntv.ui.theme.OwnTVTheme
  */
 @Composable
 fun ChannelListOverlay(
+    title: String,
     channels: List<ChannelEntity>,
     currentId: Long?,
     onSelect: (ChannelEntity) -> Unit,
@@ -60,9 +62,16 @@ fun ChannelListOverlay(
     }
     val listState = rememberLazyListState()
     val focusCurrent = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
+    
+    // Robust focus: retry until the node is attached and focus is accepted.
+    // Reactive to 'channels' so it re-focuses after an async DB update.
+    LaunchedEffect(channels) {
+        if (channels.isEmpty()) return@LaunchedEffect
         runCatching { listState.scrollToItem(currentIndex) }
-        runCatching { focusCurrent.requestFocus() }
+        repeat(10) {
+            if (runCatching { focusCurrent.requestFocus() }.isSuccess) return@LaunchedEffect
+            delay(50)
+        }
     }
     BackHandler { onDismiss() }
 
@@ -82,7 +91,7 @@ fun ChannelListOverlay(
                 .padding(vertical = 18.dp),
         ) {
             Text(
-                "Channels",
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.primary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
