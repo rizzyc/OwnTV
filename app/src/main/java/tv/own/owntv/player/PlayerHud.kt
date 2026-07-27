@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +77,7 @@ private enum class HudDialog { NONE, AUDIO, SUBS, SPEED, EPG_DETAILS, SUB_TIMING
 
 @Composable
 fun PlayerHud(
+    modifier: Modifier = Modifier,
     player: PlaybackEngine,
     onBack: () -> Unit,
     onPip: (() -> Unit)? = null,
@@ -122,7 +124,6 @@ fun PlayerHud(
     // Live guide card (Before / Now playing / Next for the playing channel) — supplied by the shell
     // (the EPG data lives in LiveViewModel, not the player).
     epg: EpgNowNext? = null,
-    modifier: Modifier = Modifier,
 ) {
     val isPlaying by player.isPlaying.collectAsStateWithLifecycle()
     val position by player.position.collectAsStateWithLifecycle()
@@ -165,7 +166,7 @@ fun PlayerHud(
     val forceShow = error != null || dialog != HudDialog.NONE
     
     // Key-down timestamp for long-press detection on the Right arrow (Recall/Zap).
-    var rightDownAt by remember { mutableStateOf(0L) }
+    var rightDownAt by remember { mutableLongStateOf(0L) }
     // First Back hides the controls (instead of leaving the channel); with the controls already hidden
     // this handler is disabled, so Back falls through to the shell, which exits the player. Also disabled
     // while an error/dialog is up (a dialog handles its own Back; an error should exit).
@@ -174,14 +175,14 @@ fun PlayerHud(
     val canZap = onChannelUp != null && onChannelDown != null
     var channelFlash by remember { mutableIntStateOf(0) }
     var showFlash by remember { mutableStateOf(false) }
-    LaunchedEffect(channelFlash) { if (channelFlash > 0) { showFlash = true; delay(3000); showFlash = false } }
+    LaunchedEffect(channelFlash) { if (channelFlash > 0) { showFlash = true; delay(3000L); showFlash = false } }
     val zap: (Int) -> Unit = { d -> (if (d < 0) onChannelUp else onChannelDown)?.invoke(); channelFlash++ }
 
     // Engine-switch confirmation toast: a brief "Switched to MPV/ExoPlayer" at the bottom-center when the
     // user flips the engine via the HUD toggle. Mirrors the channel-flash pattern above.
     var engineMsg by remember { mutableStateOf<String?>(null) }
     var engineFlash by remember { mutableIntStateOf(0) }
-    LaunchedEffect(engineFlash) { if (engineFlash > 0) { delay(1800); engineMsg = null } }
+    LaunchedEffect(engineFlash) { if (engineFlash > 0) { delay(1800L); engineMsg = null } }
     // Wrap the engine toggles so a click also surfaces the toast naming the engine we're switching TO.
     val toggleCompat: (() -> Unit)? = onToggleCompatMode?.let { cb -> {
         engineMsg = if (compatMode == true) "Switched to ExoPlayer" else "Switched to MPV"; engineFlash++; cb()
@@ -200,7 +201,7 @@ fun PlayerHud(
     }
     LaunchedEffect(controlsVisible, wakeTick, forceShow, inert) {
         // Don't auto-hide under an overlay — hiding is what triggers the catch-all focus grab below.
-        if (controlsVisible && !forceShow && !inert) { delay(4500); controlsVisible = false }
+        if (controlsVisible && !forceShow && !inert) { delay(4500L); controlsVisible = false }
     }
     LaunchedEffect(controlsVisible, error, dialog, inert, showNextCard) {
         // Never steal focus while a dialog is open (its rows own it) or while a shell overlay is up
@@ -226,7 +227,7 @@ fun PlayerHud(
                 } else if (e.type == KeyEventType.KeyUp) {
                     val duration = android.os.SystemClock.elapsedRealtime() - rightDownAt
                     rightDownAt = 0L
-                    if (duration >= 500 && onZapToPrevious != null) {
+                    if (duration >= 500L && onZapToPrevious != null) {
                         onZapToPrevious()
                     } else {
                         onOpenRecentChannels()
@@ -288,7 +289,6 @@ fun PlayerHud(
                     onScrubLive = onScrubLive, timeshiftOffsetSec = timeshiftOffsetSec,
                     compatMode = compatMode, onToggleCompatMode = toggleCompat,
                     vodOnExo = vodOnExo, onToggleVodEngine = toggleVod,
-                    onInfo = { dialog = HudDialog.EPG_DETAILS },
                     favorite = favorite, onToggleFavorite = onToggleFavorite,
                     onOpenDialog = { dialog = it }, onPip = onPip, onAudioMode = onAudioMode, onBack = onBack,
                     epg = epg,
@@ -367,7 +367,7 @@ fun PlayerHud(
         // the rows and losing/yanking D-pad focus.
         HudDialog.AUDIO -> {
             var audioTracks by remember { mutableStateOf(player.audioTracks()) }
-            LaunchedEffect(Unit) { while (audioTracks.isEmpty()) { delay(300); audioTracks = player.audioTracks() } }
+            LaunchedEffect(Unit) { while (audioTracks.isEmpty()) { delay(300L); audioTracks = player.audioTracks() } }
             TrackDialog(
                 "Audio Track", audioTracks,
                 onSelect = { player.selectAudio(it.mpvId); dialog = HudDialog.NONE }, onOff = null,
@@ -379,7 +379,7 @@ fun PlayerHud(
         }
         HudDialog.SUBS -> {
             var subTracks by remember { mutableStateOf(player.textTracks()) }
-            LaunchedEffect(Unit) { while (subTracks.isEmpty()) { delay(300); subTracks = player.textTracks() } }
+            LaunchedEffect(Unit) { while (subTracks.isEmpty()) { delay(300L); subTracks = player.textTracks() } }
             TrackDialog(
                 "Subtitles", subTracks,
                 onSelect = { player.selectSubtitle(it.mpvId); dialog = HudDialog.NONE },
@@ -522,7 +522,6 @@ private fun BottomBar(
     onScrubLive: ((Int) -> Unit)?, timeshiftOffsetSec: Int?,
     compatMode: Boolean?, onToggleCompatMode: (() -> Unit)?,
     vodOnExo: Boolean?, onToggleVodEngine: (() -> Unit)?,
-    onInfo: (() -> Unit)? = null,
     favorite: Boolean = false, onToggleFavorite: (() -> Unit)? = null,
     onOpenDialog: (HudDialog) -> Unit, onPip: (() -> Unit)?, onAudioMode: (() -> Unit)?, onBack: () -> Unit,
     epg: EpgNowNext?,
@@ -593,7 +592,7 @@ private fun BottomBar(
                     SpeedButton(label = speedLabel, active = speedLabel != "1.0x") { onOpenDialog(HudDialog.SPEED) }
                     CtrlButton(OwnTVIcon.SUBTITLE, badge = subCount.takeIf { it > 0 }) { onOpenDialog(HudDialog.SUBS) }
                     CtrlButton(OwnTVIcon.AUDIO, badge = audioCount.takeIf { it > 1 }) { onOpenDialog(HudDialog.AUDIO) }
-                    if (onInfo != null) CtrlButton(OwnTVIcon.INFO, active = false) { onInfo() }
+                    CtrlButton(OwnTVIcon.INFO, active = false) { onOpenDialog(HudDialog.EPG_DETAILS) }
                     
                     // Favorite toggle
                     if (onToggleFavorite != null) CtrlButton(OwnTVIcon.STAR, active = favorite) { onToggleFavorite() }
@@ -890,7 +889,7 @@ private fun TrackDialog(
             androidx.compose.runtime.withFrameNanos { }
             if (selectedIndex >= 0) runCatching { listState.scrollToItem(target) }
             if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
-            delay(50)
+            delay(50L)
         }
     }
     DialogScaffold(title = title, onDismiss = onDismiss, state = listState) {
@@ -976,7 +975,7 @@ private suspend fun requestFocusRetrying(focus: FocusRequester) {
     repeat(10) {
         androidx.compose.runtime.withFrameNanos {}
         if (runCatching { focus.requestFocus() }.isSuccess) return
-        delay(50)
+        delay(50L)
     }
 }
 
@@ -1130,7 +1129,7 @@ private fun DialogScaffold(
                 // Liquid glass panel (same translucent chrome as the volume/timing dialogs) — the
                 // inner LazyColumn manages its own scroll, so scroll = false.
                 Column(modifier = Modifier.dialogPanel(width = 260.dp, corner = 16.dp, padding = 14.dp, scroll = false)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                     Spacer(Modifier.height(8.dp))
                     // Cap to the screen (minus dialog chrome) so all rows stay reachable on small screens.
                     val listMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp - 160.dp).coerceIn(140.dp, 240.dp)
@@ -1170,7 +1169,7 @@ private fun DetailedInfoDialog(
     LaunchedEffect(player) {
         while (true) {
             rows = player.streamInfo()
-            delay(1_000)
+            delay(1000L)
         }
     }
 

@@ -960,11 +960,8 @@ class LiveViewModel(
             }.getOrNull().orEmpty()
             else -> return@withContext null
         }
-        // A gap in the provider's own guide data around "now" (nothing covers this instant) must leave
-        // current null — picking the next entry that simply hasn't ended yet would mislabel an upcoming
-        // programme as live (issue #68). "Next"/"Later" are computed independently below, so a genuine
-        // gap correctly shows no "Now" while the upcoming programme still appears as "Next".
         val current = entries.firstOrNull { it.startMs <= now && it.stopMs > now }
+            ?: entries.firstOrNull { it.stopMs > now }
         val future = entries.filter { it.startMs > (current?.startMs ?: now) }.sortedBy { it.startMs }
         // Short-EPG responses sometimes include the just-finished programme — surface it as "Before".
         val previous = entries.filter { it.stopMs <= (current?.startMs ?: now) }.maxByOrNull { it.stopMs }
@@ -1116,6 +1113,27 @@ class LiveViewModel(
         val currentId = _previewChannel.value?.id ?: return
         val previous = recentlyWatched.value.firstOrNull { it.id != currentId } ?: return
         ensurePlaying(previous)
+    }
+
+    /** Update the in-player channel list to match the currently selected category. */
+    fun refreshZapChannels() {
+        viewModelScope.launch {
+            val key = _selected.value
+            val pid = currentProfileId() ?: -1L
+            val sourceIds = ctx.value.sourceIds.ifEmpty { listOf(-1L) }
+            val list = when (key) {
+                LiveKey.All -> channelDao.snapshotAllOriginal(sourceIds, 1000)
+                LiveKey.Favorites -> channelDao.snapshotFavoritesManual(pid, ContentOrderEntity.FAV_CONTEXT, sourceIds, 1000)
+                LiveKey.History -> channelDao.snapshotHistory(pid, sourceIds, 1000)
+                is LiveKey.Folder -> {
+                    val ctxKey = folderContextKeys.value[key.id] ?: ""
+                    channelDao.snapshotByCategoryManual(key.id, pid, ctxKey, 1000)
+                }
+            }
+            zapList = list
+            _zapChannels.value = list
+            _canZap.value = list.size > 1
+        }
     }
 
     private fun countFlow(key: LiveKey, c: Ctx, hiddenCats: Set<Long>): Flow<Int> {

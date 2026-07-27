@@ -597,6 +597,7 @@ private fun LivePreviewPane(
     channel: ChannelEntity?,
     categoryName: String?,
     nowNext: EpgNowNext?,
+    @OptIn(androidx.media3.common.util.UnstableApi::class)
     previewEngine: tv.own.owntv.player.LivePreviewEngine,
     showVideo: Boolean,
 ) {
