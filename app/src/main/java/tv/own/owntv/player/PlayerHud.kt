@@ -549,6 +549,9 @@ private fun BottomBar(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             // INFO GROUP (Left/Middle)
             Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Start) {
+                // Volume
+                CtrlButton(volumeIcon(volume)) { onOpenDialog(HudDialog.VOLUME) }
+                Spacer(Modifier.width(8.dp))
                 // Logo
                 Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.40f)), contentAlignment = Alignment.Center) {
                     val logo = meta.logoUrl

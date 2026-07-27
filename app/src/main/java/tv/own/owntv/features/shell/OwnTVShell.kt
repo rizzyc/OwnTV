@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -721,7 +720,7 @@ fun OwnTVShell(
                     )
                 }
                 tv.own.owntv.ui.components.InAppToast(localSubToast)
-                if (showChannelList && isLiveChannel && zapChannels.size > 1) {
+                if (showChannelList && isLiveChannel && zapChannels.isNotEmpty()) {
                     val categoryName by liveVm.selectedCategoryName.collectAsStateWithLifecycle()
                     tv.own.owntv.features.shell.components.ChannelListOverlay(
                         title = categoryName,

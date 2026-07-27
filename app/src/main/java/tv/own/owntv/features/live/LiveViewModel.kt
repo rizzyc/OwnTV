@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -339,7 +339,7 @@ class LiveViewModel(
         // Fetch the whole (filtered) candidate set, not just the first 300 alphabetically — the best
         // name match may sit far down the alphabet. Rank off-main, then cap for the dialog list.
         val all = epgDao.listEpgChannels(ids, query.trim().lowercase(), EPG_PICKER_SCAN_LIMIT)
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        return withContext(Dispatchers.Default) {
             tv.own.owntv.core.epg.EpgMatcher.rankForPicker(channelName, all, { it.displayName }, { it.epgChannelId }).take(EPG_PICKER_RESULT_LIMIT)
         }
     }
@@ -1113,27 +1113,6 @@ class LiveViewModel(
         val currentId = _previewChannel.value?.id ?: return
         val previous = recentlyWatched.value.firstOrNull { it.id != currentId } ?: return
         ensurePlaying(previous)
-    }
-
-    /** Update the in-player channel list to match the currently selected category. */
-    fun refreshZapChannels() {
-        viewModelScope.launch {
-            val key = _selected.value
-            val pid = currentProfileId() ?: -1L
-            val sourceIds = ctx.value.sourceIds.ifEmpty { listOf(-1L) }
-            val list = when (key) {
-                LiveKey.All -> channelDao.snapshotAllOriginal(sourceIds, 1000)
-                LiveKey.Favorites -> channelDao.snapshotFavoritesManual(pid, ContentOrderEntity.FAV_CONTEXT, sourceIds, 1000)
-                LiveKey.History -> channelDao.snapshotHistory(pid, sourceIds, 1000)
-                is LiveKey.Folder -> {
-                    val ctxKey = folderContextKeys.value[key.id] ?: ""
-                    channelDao.snapshotByCategoryManual(key.id, pid, ctxKey, 1000)
-                }
-            }
-            zapList = list
-            _zapChannels.value = list
-            _canZap.value = list.size > 1
-        }
     }
 
     private fun countFlow(key: LiveKey, c: Ctx, hiddenCats: Set<Long>): Flow<Int> {

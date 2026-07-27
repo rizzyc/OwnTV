@@ -123,7 +123,7 @@ fun LiveScreen(
         // Refresh periodically so a programme ending/starting is reflected while the list stays open.
         // This producer is auto-cancelled (and restarted) when channelIdsKey changes.
         while (true) {
-            kotlinx.coroutines.delay(60_000)
+            delay(60_000L)
             value = runCatching { vm.nowPlayingFor(loaded) }.getOrDefault(emptyMap())
         }
     }

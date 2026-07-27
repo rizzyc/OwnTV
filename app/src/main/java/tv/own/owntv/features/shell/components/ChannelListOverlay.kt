@@ -2,6 +2,8 @@ package tv.own.owntv.features.shell.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,20 +69,29 @@ fun ChannelListOverlay(
     // Reactive to 'channels' so it re-focuses after an async DB update.
     LaunchedEffect(channels) {
         if (channels.isEmpty()) return@LaunchedEffect
+        // Scroll first, then wait a frame for composition, then grab focus.
         runCatching { listState.scrollToItem(currentIndex) }
         repeat(10) {
             if (runCatching { focusCurrent.requestFocus() }.isSuccess) return@LaunchedEffect
-            delay(50)
+            delay(50L)
         }
     }
     BackHandler { onDismiss() }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            // Fallback focus point: if the list items haven't composed yet,
+            // this catches the focus so the D-pad doesn't get stuck.
+            .focusRequester(focusCurrent)
+            .focusable()
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(380.dp)
                 .background(Color.Black.copy(alpha = 0.82f))
+                .focusGroup()
                 // Pressing Left again at the list edge closes the overlay (it's anchored on the left).
                 .onPreviewKeyEvent { e ->
                     if (e.type == KeyEventType.KeyDown) {

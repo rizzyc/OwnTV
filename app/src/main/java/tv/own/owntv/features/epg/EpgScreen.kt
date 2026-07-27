@@ -1,7 +1,6 @@
 package tv.own.owntv.features.epg
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -266,7 +265,7 @@ fun EpgScreen(
                 // the catch-up archive (windowStart would show the archive start — days in the past).
                 val headerDate = if (inCellMode && cursorTime > 0) cursorTime else state.now
                 Text(
-                    SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(headerDate)),
+                    SimpleDateFormat("EEE d MMM", androidx.compose.ui.platform.LocalConfiguration.current.locales.get(0)).format(Date(headerDate)),
                     style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant,
                 )
             }
